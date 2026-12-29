@@ -1,0 +1,16 @@
+[package]
+name = "pagelens-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "页见 PageLens 渲染层：基于 hayro 的纯 Rust PDF 光栅化"
+
+[dependencies]
+hayro = { workspace = true }
+pagelens-core = { path = "../pagelens-core" }
+
+[lints]
+workspace = true

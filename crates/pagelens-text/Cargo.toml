@@ -1,0 +1,17 @@
+[package]
+name = "pagelens-text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "页见 PageLens 文本层：提取、NFKC 归一化与全文搜索"
+
+[dependencies]
+laminapdf = { workspace = true }
+pagelens-core = { path = "../pagelens-core" }
+unicode-normalization = { workspace = true }
+
+[lints]
+workspace = true

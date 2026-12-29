@@ -5,9 +5,9 @@
 **页见 PageLens** 是一款开源、离线、中文优先的 PDF 工作台：轻快阅读、批注审阅、表单填写、页面整理、密文与签名、离线 OCR、格式转换与批量处理，全部在本机完成。无账号、无广告、无遥测。
 
 - **平台**：Windows 10/11 x64（先行）+ Android（一期同源）
-- **技术**：Rust 自研 PDF 内核 + Kotlin / Compose Multiplatform 共享 UI
+- **技术**：Rust 自研 PDF 内核 + Kotlin / Compose Multiplatform 共享 UI + 手写 JNI 绑定
 - **协议**：[Apache-2.0](LICENSE)
-- **状态**：M0 进行中——Rust workspace 与 CLI 最小闭环已可构建运行；**v0.3 首次公开版** 范围见 [docs/PRD.md](docs/PRD.md)
+- **状态**：M0——Rust workspace、CLI、JNI 绑定与 Compose Multiplatform 双端阅读壳已跑通；**v0.3 首次公开版** 范围见 [docs/PRD.md](docs/PRD.md)
 
 ## 规划能力（v0.3 首次公开版 = M1 + M2 + M3）
 
@@ -21,6 +21,14 @@
 
 后续 v1.0（M4）：正文行/框级编辑、图片与对象编辑、表单设计器。**v0.3 不包含** 云同步、在线 AI、Word 级整篇重排。
 
+## 当前进度（M0）
+
+- **Rust 内核**：`pagelens-core / render / text / annot / ocr / convert / cli / ffi` 八个 crate；渲染、文本提取（NFKC 归一化）、全文搜索、合并已可用
+- **CLI**：`pagelens info / render / extract-text / search / merge`
+- **JNI 绑定**：`pagelens-ffi` 导出 `com.loomix.yejian.core.NativeBridge` 的版本探针、打开（路径/字节）、页数、渲染 PNG、文本提取、搜索、合并、关闭
+- **双端 UI 壳**：Compose Multiplatform 共享界面——打开 PDF、分页渲染、缩放、页面列表、全文文本、全文搜索；桌面宽屏三栏（页面 / 画布 / 文本与搜索），移动端底部三标签（阅读 / 文本 / 搜索）
+- **CI**：Rust（Linux + Windows）、Compose Desktop + JNI 集成测试（Linux + Windows）、Android Debug APK
+
 ## 文档
 
 - [产品需求文档（PRD）](docs/PRD.md)
@@ -30,13 +38,14 @@
 
 ## 开发
 
-当前处于 M0：Rust workspace 的渲染 / 文本 / 合并最小闭环已落地为命令行工具；Compose Multiplatform 双端 UI 壳与 FFI 绑定随后接入。
-
 ### 环境
 
-- Rust 1.85+（edition 2024）
+- Rust 1.97+（edition 2024）
+- JDK 17+（CI 使用 Temurin 21）
+- Gradle 8.13（CI 通过 `gradle/actions/setup-gradle` 安装）
+- Android 构建另需 Android SDK 35、Build-Tools 35.0.0、NDK r27 与 `cargo-ndk`
 
-### 构建与测试
+### Rust 内核与 CLI
 
 ```bash
 cargo build -p pagelens-cli
@@ -44,14 +53,32 @@ cargo test --workspace
 cargo run -p pagelens-cli -- --help
 ```
 
-### CLI（M0）
-
 ```bash
 pagelens info <PDF>                                  # 页数与文件大小
 pagelens render <PDF> <页码> -o out.png --scale 1.5  # 渲染单页为 PNG（页码从 1 开始）
 pagelens extract-text <PDF> -o out.txt               # 提取整篇文本（NFKC 归一化，--raw 输出原文）
 pagelens search <PDF> 关键词                         # 全文搜索（命中页与摘要）
 pagelens merge -o 合集.pdf a.pdf b.pdf               # 合并多个 PDF
+```
+
+### 桌面端（Windows / Linux JVM）
+
+```bash
+cargo build -p pagelens-ffi --release
+# Linux: target/release/libpagelens_ffi.so
+# Windows: target\release\pagelens_ffi.dll
+export PAGELENS_NATIVE_LIB="$PWD/target/release/libpagelens_ffi.so"
+gradle -p apps :composeApp:run          # 启动桌面界面
+gradle -p apps :composeApp:desktopTest  # 运行 JNI 集成测试
+```
+
+### Android
+
+```bash
+cargo ndk -t arm64-v8a -t x86_64 \
+  -o apps/composeApp/src/androidMain/jniLibs \
+  build --release -p pagelens-ffi
+gradle -p apps :composeApp:assembleDebug
 ```
 
 ### 仓库结构
@@ -65,8 +92,10 @@ crates/
   pagelens-ocr      离线 OCR 选项与边界（M3 接入 ort + RapidOCR）
   pagelens-convert  导出参数与边界（M3 落地）
   pagelens-cli      `pagelens` 命令行工具
-  pagelens-ffi      C ABI 版本探针（UniFFI/JNI 后续接入）
-apps/               Compose Multiplatform 双端 UI（M0 后续）
+  pagelens-ffi      C ABI 版本探针 + 手写 JNI 导出（Windows JVM / Android 共用）
+apps/
+  composeApp        共享 Compose Multiplatform UI（commonMain / desktopMain / androidMain）
+                    desktopTest 内含真实 JNI 往返测试
 docs/               PRD、架构、技术验证记录
 ```
 

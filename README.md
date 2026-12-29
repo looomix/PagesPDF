@@ -7,7 +7,7 @@
 - **平台**：Windows 10/11 x64（先行）+ Android（一期同源）
 - **技术**：Rust 自研 PDF 内核 + Kotlin / Compose Multiplatform 共享 UI + 手写 JNI 绑定
 - **协议**：[Apache-2.0](LICENSE)
-- **状态**：M0——Rust workspace、CLI、JNI 绑定与 Compose Multiplatform 双端阅读壳已跑通；**v0.3 首次公开版** 范围见 [docs/PRD.md](docs/PRD.md)
+- **状态**：M1——在 M0 双端阅读壳之上完成大纲、文本行坐标、批注写入/读取（高亮/下划线/删除线/波浪线/便签）、另存为；**v0.3 首次公开版** 范围见 [docs/PRD.md](docs/PRD.md)
 
 ## 规划能力（v0.3 首次公开版 = M1 + M2 + M3）
 
@@ -21,12 +21,13 @@
 
 后续 v1.0（M4）：正文行/框级编辑、图片与对象编辑、表单设计器。**v0.3 不包含** 云同步、在线 AI、Word 级整篇重排。
 
-## 当前进度（M0）
+## 当前进度（M1）
 
-- **Rust 内核**：`pagelens-core / render / text / annot / ocr / convert / cli / ffi` 八个 crate；渲染、文本提取（NFKC 归一化）、全文搜索、合并已可用
-- **CLI**：`pagelens info / render / extract-text / search / merge`
-- **JNI 绑定**：`pagelens-ffi` 导出 `com.loomix.yejian.core.NativeBridge` 的版本探针、打开（路径/字节）、页数、渲染 PNG、文本提取、搜索、合并、关闭
-- **双端 UI 壳**：Compose Multiplatform 共享界面——打开 PDF、分页渲染、缩放、页面列表、全文文本、全文搜索；桌面宽屏三栏（页面 / 画布 / 文本与搜索），移动端底部三标签（阅读 / 文本 / 搜索）
+- **Rust 内核**：`pagelens-core / render / text / annot / ocr / convert / cli / ffi` 八个 crate；渲染、文本提取（NFKC 归一化）、全文搜索、合并、页面文本行坐标、大纲读取、批注读写（高亮/下划线/删除线/波浪线/便签）已可用
+- **CLI**：`pagelens info / render / extract-text / search / merge / outline / annot list / annot add`
+- **JNI 绑定**：`pagelens-ffi` 导出 `com.loomix.yejian.core.NativeBridge` 的版本探针、打开（路径/字节）、页数、渲染 PNG、文本提取、搜索、合并、大纲、文本行、批注列表、添加批注、读取字节、保存、关闭
+- **双端 UI**：Compose Multiplatform 共享界面——打开 PDF、分页渲染、缩放、页面列表、全文文本、全文搜索；**M1 新增** 大纲面板、批注面板（按文本行加高亮/下划线/删除线/便签并填写批注文字）、已有批注列表跳转、另存为；桌面宽屏三栏（页面 / 画布 / 文本·大纲·批注·搜索），移动端底部三标签（阅读 / 文本 / 搜索）
+- **文件关联**：Windows 安装器（MSI）注册 `.pdf` 默认打开方式；Android 声明 `application/pdf` 的 VIEW Intent 并直接打开传入的 PDF
 - **CI**：Rust（Linux + Windows）、Compose Desktop + JNI 集成测试（Linux + Windows）、Android Debug APK
 
 ## 文档
@@ -59,6 +60,9 @@ pagelens render <PDF> <页码> -o out.png --scale 1.5  # 渲染单页为 PNG（�
 pagelens extract-text <PDF> -o out.txt               # 提取整篇文本（NFKC 归一化，--raw 输出原文）
 pagelens search <PDF> 关键词                         # 全文搜索（命中页与摘要）
 pagelens merge -o 合集.pdf a.pdf b.pdf               # 合并多个 PDF
+pagelens outline <PDF>                               # 查看书签大纲
+pagelens annot list <PDF>                            # 列出批注
+pagelens annot add <PDF> --page 1 --kind highlight --rect 72,500,300,530 -c 重点 -o out.pdf
 ```
 
 ### 桌面端（Windows / Linux JVM）

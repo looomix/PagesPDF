@@ -1,0 +1,44 @@
+# Rust
+/target/
+**/target/
+Cargo.lock.bak
+*.rs.bk
+
+# Kotlin / Gradle / Android
+.gradle/
+**/build/
+local.properties
+*.iml
+.kotlin/
+captures/
+*.apk
+*.aab
+*.keystore
+*.jks
+keystore.properties
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build outputs / packaging
+dist/
+release/
+out/
+*.msi
+*.exe
+*.dmg
+*.zip
+
+# Test corpora (large third-party PDFs)
+tests/corpus/files/
+*.pdf
+
+# Logs / temp
+*.log
+.tmp/

@@ -7,7 +7,7 @@
 - **平台**：Windows 10/11 x64（先行）+ Android（一期同源）
 - **技术**：Rust 自研 PDF 内核 + Kotlin / Compose Multiplatform 共享 UI
 - **协议**：[Apache-2.0](LICENSE)
-- **状态**：立项完成，M0 基础工程阶段；**v0.3 首次公开版** 范围见 [docs/PRD.md](docs/PRD.md)
+- **状态**：M0 进行中——Rust workspace 与 CLI 最小闭环已可构建运行；**v0.3 首次公开版** 范围见 [docs/PRD.md](docs/PRD.md)
 
 ## 规划能力（v0.3 首次公开版 = M1 + M2 + M3）
 
@@ -30,14 +30,44 @@
 
 ## 开发
 
-仓库处于 M0 搭建阶段，工具链与环境要求将随首个可构建骨架补齐。规划中的仓库结构：
+当前处于 M0：Rust workspace 的渲染 / 文本 / 合并最小闭环已落地为命令行工具；Compose Multiplatform 双端 UI 壳与 FFI 绑定随后接入。
 
+### 环境
+
+- Rust 1.85+（edition 2024）
+
+### 构建与测试
+
+```bash
+cargo build -p pagelens-cli
+cargo test --workspace
+cargo run -p pagelens-cli -- --help
 ```
-crates/          # Rust workspace：core / render / text / edit / annot / ocr / convert / cli / ffi / testkit
-apps/shared-ui/  # Compose Multiplatform 共享 UI
-apps/windows/    # Windows 桌面壳与安装器
-apps/android/    # Android 壳
-docs/            # PRD、架构、决策记录
+
+### CLI（M0）
+
+```bash
+pagelens info <PDF>                                  # 页数与文件大小
+pagelens render <PDF> <页码> -o out.png --scale 1.5  # 渲染单页为 PNG（页码从 1 开始）
+pagelens extract-text <PDF> -o out.txt               # 提取整篇文本（NFKC 归一化，--raw 输出原文）
+pagelens search <PDF> 关键词                         # 全文搜索（命中页与摘要）
+pagelens merge -o 合集.pdf a.pdf b.pdf               # 合并多个 PDF
+```
+
+### 仓库结构
+
+```text
+crates/
+  pagelens-core     错误/版本/原子写文件（COS 与对象模型后续落地）
+  pagelens-render   hayro 纯 Rust 渲染（单页 PNG）
+  pagelens-text     laminapdf 文本提取、NFKC 归一化、全文搜索
+  pagelens-annot    批注/表单/密文共享类型（M1/M2 落地）
+  pagelens-ocr      离线 OCR 选项与边界（M3 接入 ort + RapidOCR）
+  pagelens-convert  导出参数与边界（M3 落地）
+  pagelens-cli      `pagelens` 命令行工具
+  pagelens-ffi      C ABI 版本探针（UniFFI/JNI 后续接入）
+apps/               Compose Multiplatform 双端 UI（M0 后续）
+docs/               PRD、架构、技术验证记录
 ```
 
 ## 参与与反馈

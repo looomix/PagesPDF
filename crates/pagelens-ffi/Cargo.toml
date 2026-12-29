@@ -1,0 +1,18 @@
+[package]
+name = "pagelens-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "页见 PageLens FFI 边界（M0 版本探针；UniFFI/JNI 绑定后续落地）"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pagelens-core = { path = "../pagelens-core" }
+
+[lints]
+workspace = true

@@ -18,6 +18,7 @@ pagelens-annot = { path = "../pagelens-annot" }
 pagelens-core = { path = "../pagelens-core" }
 pagelens-render = { path = "../pagelens-render" }
 pagelens-text = { path = "../pagelens-text" }
+pagelens-tools = { path = "../pagelens-tools" }
 
 [lints]
 workspace = true

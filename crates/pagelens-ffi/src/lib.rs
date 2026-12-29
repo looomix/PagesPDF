@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use jni::JNIEnv;
-use jni::objects::{JByteArray, JObject, JObjectArray, JString};
+use jni::objects::{JByteArray, JIntArray, JObject, JObjectArray, JString};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jstring};
 
 use laminapdf::{Document, MergeInput, MergeOptions, SaveOptions};
@@ -25,6 +25,10 @@ use pagelens_annot::{AnnotationKind, AnnotationRequest, Rect, add_annotations, l
 use pagelens_core::{ABI_VERSION, PageLensError, Result, VERSION, read_file, write_atomic};
 use pagelens_render::{page_count, render_page_png};
 use pagelens_text::{extract_text, outline, page_lines, search};
+use pagelens_tools::{
+    delete_pages, extract_pages, flatten_form, insert_blank_pages, reorder_pages, rotate_pages,
+    sanitise,
+};
 
 static VERSION_C: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
 
@@ -587,6 +591,104 @@ pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeAddAnnotat
     }
 }
 
+fn collect_int_array(env: &mut JNIEnv<'_>, array: &JIntArray<'_>) -> Result<Vec<usize>> {
+    if array.is_null() {
+        return Ok(Vec::new());
+    }
+    let length = env
+        .get_array_length(array)
+        .map_err(|error| PageLensError::operation(format!("读取整数数组失败：{error}")))?;
+    if length <= 0 {
+        return Ok(Vec::new());
+    }
+    let mut values = vec![0i32; length as usize];
+    env.get_int_array_region(array, 0, &mut values)
+        .map_err(|error| PageLensError::operation(format!("读取整数数组失败：{error}")))?;
+    values
+        .into_iter()
+        .map(|value| {
+            usize::try_from(value)
+                .map_err(|_| PageLensError::invalid(format!("页索引不能为负数：{value}")))
+        })
+        .collect()
+}
+
+/// 把页面整理操作作用在会话字节上，返回新的 PDF 字节。
+fn organise_session(
+    bytes: &[u8],
+    op: &str,
+    pages: &[usize],
+    a: i32,
+    b: i32,
+    text: &str,
+) -> Result<Vec<u8>> {
+    match op {
+        "rotate" => rotate_pages(bytes, pages, a),
+        "delete" => delete_pages(bytes, pages),
+        "extract" => extract_pages(bytes, pages),
+        "reorder" => reorder_pages(bytes, pages),
+        "insert" => {
+            let at = usize::try_from(a)
+                .map_err(|_| PageLensError::invalid(format!("无效插入位置：{a}")))?;
+            let count = u32::try_from(b)
+                .map_err(|_| PageLensError::invalid(format!("无效插入页数：{b}")))?;
+            insert_blank_pages(bytes, at, count, text)
+        }
+        "flatten" => flatten_form(bytes),
+        "sanitise" => sanitise(bytes).map(|(_, clean)| clean),
+        other => Err(PageLensError::invalid(format!(
+            "未知整理操作：{other}（可用 rotate / delete / extract / reorder / insert / flatten / sanitise）"
+        ))),
+    }
+}
+
+/// `NativeBridge.nativeOrganise(handle, op, pages, a, b, text): Long`
+///
+/// 对会话执行页面整理并返回新会话句柄（原会话保持不变）：
+/// - `rotate`：旋转 `pages`，`a` 为角度（90 的倍数）；
+/// - `delete` / `extract` / `reorder`：`pages` 分别为待删页、提取页、完整新顺序（0 起始）；
+/// - `insert`：`a` 为插入位置（0 起始，可等于页数），`b` 为页数，`text` 为尺寸名；
+/// - `flatten`：展平表单；`sanitise`：生成安全分享副本（这三项忽略其余参数）。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeOrganise<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    op: JString<'local>,
+    pages: JIntArray<'local>,
+    a: jint,
+    b: jint,
+    text: JString<'local>,
+) -> jlong {
+    let op = match java_string(&mut env, &op) {
+        Ok(value) => value,
+        Err(error) => {
+            throw_runtime(&mut env, error);
+            return 0;
+        }
+    };
+    let text = match java_string(&mut env, &text) {
+        Ok(value) => value,
+        Err(error) => {
+            throw_runtime(&mut env, error);
+            return 0;
+        }
+    };
+    let result = (|| -> Result<jlong> {
+        let pages = collect_int_array(&mut env, &pages)?;
+        let bytes = session_bytes(handle)?;
+        let updated = organise_session(&bytes, &op, &pages, a, b, &text)?;
+        Ok(insert_session(updated))
+    })();
+    match result {
+        Ok(handle) => handle,
+        Err(error) => {
+            throw_runtime(&mut env, error.to_string());
+            0
+        }
+    }
+}
+
 /// `NativeBridge.nativeBytes(handle: Long): ByteArray` —— 取当前会话的完整 PDF 字节。
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeBytes<'local>(
@@ -656,6 +758,14 @@ mod tests {
         assert!(!remove_session(handle));
         assert!(matches!(
             session_bytes(handle),
+            Err(PageLensError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn organise_rejects_unknown_operation() {
+        assert!(matches!(
+            organise_session(b"%PDF-1.4", "unknown", &[], 0, 0, ""),
             Err(PageLensError::InvalidInput(_))
         ));
     }

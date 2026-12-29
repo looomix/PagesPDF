@@ -158,3 +158,42 @@ fn rejects_page_zero() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn annotate_roundtrip_adds_and_lists_markup() {
+    let dir = temp_dir("annot");
+    let pdf = write_fixture(&dir);
+    let output_pdf = dir.join("annotated.pdf");
+    let output = run(&[
+        "annot",
+        "add",
+        pdf.to_str().unwrap(),
+        "--page",
+        "1",
+        "--kind",
+        "highlight",
+        "--rect",
+        "72,500,300,530",
+        "-c",
+        "重点段落",
+        "-o",
+        output_pdf.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(output_pdf.exists());
+
+    let listed = run(&["annot", "list", output_pdf.to_str().unwrap()]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let text = stdout(&listed);
+    assert!(text.contains("Highlight"), "{text}");
+    assert!(text.contains("重点段落"), "{text}");
+}
+
+#[test]
+fn outline_of_plain_fixture_is_empty() {
+    let dir = temp_dir("outline");
+    let pdf = write_fixture(&dir);
+    let output = run(&["outline", pdf.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("没有大纲"), "{}", stdout(&output));
+}

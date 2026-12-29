@@ -6,9 +6,10 @@
 use std::path::Path;
 
 use laminapdf::{Document, MergeInput, MergeOptions, SaveOptions};
+use pagelens_annot::{AnnotationKind, AnnotationRequest, Rect, add_annotations, list_annotations};
 use pagelens_core::{PageLensError, Result, VERSION, read_file, write_atomic};
 use pagelens_render::{page_count, render_page_png};
-use pagelens_text::{extract_text, search};
+use pagelens_text::{extract_text, outline, search};
 
 const HELP: &str = "\
 页见 PageLens CLI — 每一页，都看得见、改得动
@@ -22,6 +23,10 @@ const HELP: &str = "\
   extract-text <PDF> [-o 输出.txt] [--raw]           提取整篇文本（默认 NFKC 归一化；--raw 输出原文）
   search <PDF> <关键词>                              全文搜索（命中页与上下文摘要）
   merge -o <输出.pdf> <PDF>...                       合并多个 PDF 并保存
+  outline <PDF>                                      查看文档大纲（书签）
+  annot list <PDF>                                   列出文档中的批注
+  annot add <PDF> --page N --kind 类型 --rect x0,y0,x1,y1 [-c 文字] -o 输出.pdf
+                                                     添加批注（highlight/underline/strikeout/squiggly/note）
   version | --version | -V                           显示版本
   help | --help | -h                                 显示本帮助
 
@@ -61,6 +66,8 @@ fn run(args: &[String]) -> Result<()> {
         "extract-text" => cmd_extract_text(rest),
         "search" => cmd_search(rest),
         "merge" => cmd_merge(rest),
+        "outline" => cmd_outline(rest),
+        "annot" => cmd_annot(rest),
         other => Err(PageLensError::invalid(format!(
             "未知命令：{other}（运行 pagelens --help 查看用法）"
         ))),
@@ -260,4 +267,133 @@ fn cmd_merge(args: &[String]) -> Result<()> {
         saved.bytes.len()
     );
     Ok(())
+}
+
+fn cmd_outline(args: &[String]) -> Result<()> {
+    let input = single_input(args, "outline")?;
+    let bytes = read_file(&input)?;
+    let entries = outline(&bytes)?;
+    if entries.is_empty() {
+        println!("该文档没有大纲");
+        return Ok(());
+    }
+    for entry in entries {
+        let indent = "  ".repeat(entry.depth);
+        match entry.page_index {
+            Some(page) => println!("{indent}{}  → 第 {} 页", entry.title, page + 1),
+            None => println!("{indent}{}", entry.title),
+        }
+    }
+    Ok(())
+}
+
+fn cmd_annot(args: &[String]) -> Result<()> {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return Err(PageLensError::invalid(
+            "用法：pagelens annot list <PDF> | pagelens annot add <PDF> --page N --kind 类型 --rect x0,y0,x1,y1 -o 输出.pdf",
+        ));
+    };
+    match sub {
+        "list" => {
+            let input = single_input(&args[1..], "annot list")?;
+            let bytes = read_file(&input)?;
+            let annotations = list_annotations(&bytes)?;
+            if annotations.is_empty() {
+                println!("该文档没有批注");
+            } else {
+                for annotation in annotations {
+                    println!(
+                        "第 {} 页 · {} · {}{}",
+                        annotation.page_index + 1,
+                        annotation.subtype,
+                        annotation.contents,
+                        if annotation.author.is_empty() {
+                            String::new()
+                        } else {
+                            format!("（{}）", annotation.author)
+                        }
+                    );
+                }
+            }
+            Ok(())
+        }
+        "add" => {
+            let rest = &args[1..];
+            let mut input: Option<String> = None;
+            let mut page: Option<usize> = None;
+            let mut kind: Option<String> = None;
+            let mut rect: Option<Rect> = None;
+            let mut comment = String::new();
+            let mut output: Option<String> = None;
+            let mut index = 0;
+            while index < rest.len() {
+                let arg = rest[index].as_str();
+                match arg {
+                    "--page" => page = Some(parse_page(&next_value(rest, &mut index, arg)?)?),
+                    "--kind" => kind = Some(next_value(rest, &mut index, arg)?),
+                    "--rect" => rect = Some(parse_rect(&next_value(rest, &mut index, arg)?)?),
+                    "-c" | "--comment" => comment = next_value(rest, &mut index, arg)?,
+                    "-o" | "--output" => output = Some(next_value(rest, &mut index, arg)?),
+                    _ if arg.starts_with('-') => {
+                        return Err(PageLensError::invalid(format!("未知选项：{arg}")));
+                    }
+                    _ if input.is_none() => input = Some(arg.to_owned()),
+                    _ => return Err(PageLensError::invalid("annot add 仅接受一个输入 PDF")),
+                }
+                index += 1;
+            }
+            let input = input.ok_or_else(|| PageLensError::invalid("annot add 缺少输入 PDF"))?;
+            let page = page.ok_or_else(|| PageLensError::invalid("annot add 缺少 --page"))?;
+            let kind = AnnotationKind::parse(
+                &kind.ok_or_else(|| PageLensError::invalid("annot add 缺少 --kind"))?,
+            )?;
+            let rect = rect.ok_or_else(|| PageLensError::invalid("annot add 缺少 --rect"))?;
+            let output =
+                output.ok_or_else(|| PageLensError::invalid("annot add 需要用 -o 指定输出文件"))?;
+            let bytes = read_file(&input)?;
+            let updated = add_annotations(
+                &bytes,
+                &[AnnotationRequest {
+                    page_index: page - 1,
+                    kind,
+                    rect,
+                    comment,
+                }],
+                "PageLens CLI",
+            )?;
+            write_atomic(&output, &updated)?;
+            println!(
+                "已添加 {} 批注到第 {page} 页 → {output}（{} 字节）",
+                kind.as_str(),
+                updated.len()
+            );
+            Ok(())
+        }
+        other => Err(PageLensError::invalid(format!(
+            "未知子命令：annot {other}（可用 list / add）"
+        ))),
+    }
+}
+
+fn parse_rect(value: &str) -> Result<Rect> {
+    let parts: Vec<&str> = value.split(',').collect();
+    if parts.len() != 4 {
+        return Err(PageLensError::invalid(format!(
+            "无效矩形：{value}（格式 x0,y0,x1,y1）"
+        )));
+    }
+    let mut numbers = [0.0f32; 4];
+    for (slot, part) in numbers.iter_mut().zip(parts) {
+        *slot = part
+            .trim()
+            .parse::<f32>()
+            .map_err(|_| PageLensError::invalid(format!("无效矩形坐标：{part}")))?;
+    }
+    let [x0, y0, x1, y1] = numbers;
+    Ok(Rect {
+        x: x0.min(x1),
+        y: y0.min(y1),
+        width: (x1 - x0).abs(),
+        height: (y1 - y0).abs(),
+    })
 }

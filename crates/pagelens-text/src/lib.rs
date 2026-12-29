@@ -1,4 +1,4 @@
-//! 页见 PageLens 文本层（M0 最小闭环）。
+//! 页见 PageLens 文本层。
 //!
 //! 负责文本提取、搜索与复制视图的归一化。实测发现部分中文 PDF 的
 //! `ToUnicode` 映射会给出康熙部首/兼容区字符（如「⾼」而非「高」）；
@@ -72,6 +72,104 @@ pub fn page_text(bytes: &[u8], page_index: usize) -> Result<String> {
         .page_text(index, &TextOptions::new())
         .map_err(|error| PageLensError::operation(format!("文本提取失败：{error}")))?;
     Ok(normalize(&text.lines().join("\n")))
+}
+
+/// 单页文本行及其在页面坐标系中的包围盒（pt，左上角原点，y 向下）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageLine {
+    /// 归一化后的行文本（空行已剔除）。
+    pub text: String,
+    /// 行左边界。
+    pub x0: f64,
+    /// 行上边界。
+    pub y0: f64,
+    /// 行右边界。
+    pub x1: f64,
+    /// 行下边界。
+    pub y1: f64,
+}
+
+impl PageLine {
+    /// 行宽。
+    pub fn width(&self) -> f64 {
+        (self.x1 - self.x0).max(0.0)
+    }
+
+    /// 行高。
+    pub fn height(&self) -> f64 {
+        (self.y1 - self.y0).max(0.0)
+    }
+}
+
+/// 提取单页文本行与坐标，供选区高亮、批注定位与搜索跳转使用。
+pub fn page_lines(bytes: &[u8], page_index: usize) -> Result<Vec<PageLine>> {
+    let document = open_document(bytes)?;
+    let page_count = document
+        .page_count()
+        .map_err(|error| PageLensError::operation(format!("读取页数失败：{error}")))?
+        as usize;
+    if page_index >= page_count {
+        return Err(PageLensError::invalid(format!(
+            "页码超出范围：请求第 {} 页，文档共 {page_count} 页",
+            page_index + 1
+        )));
+    }
+    let index =
+        u32::try_from(page_index).map_err(|_| PageLensError::invalid("页码超出可处理范围"))?;
+    let page = document
+        .page_text(index, &laminapdf::extract::TextOptions::new())
+        .map_err(|error| PageLensError::operation(format!("文本行提取失败：{error}")))?;
+    Ok(page
+        .text_lines()
+        .into_iter()
+        .filter_map(|line| {
+            let text = normalize(&line.text);
+            let text = text.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let b = line.bounds;
+            Some(PageLine {
+                text: text.to_owned(),
+                x0: b.x0.get(),
+                y0: b.y0.get(),
+                x1: b.x1.get(),
+                y1: b.y1.get(),
+            })
+        })
+        .collect())
+}
+
+/// 文档大纲（书签）条目，按阅读顺序展平。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutlineEntry {
+    /// 层级深度（顶层为 0）。
+    pub depth: usize,
+    /// 标题。
+    pub title: String,
+    /// 跳转目标页（0 起始）；无页内目标时为 None。
+    pub page_index: Option<usize>,
+}
+
+/// 读取文档大纲并展平为带层级的列表；无大纲时返回空列表。
+pub fn outline(bytes: &[u8]) -> Result<Vec<OutlineEntry>> {
+    let document = open_document(bytes)?;
+    let nodes = document
+        .outline()
+        .map_err(|error| PageLensError::operation(format!("读取大纲失败：{error}")))?;
+    let mut entries = Vec::new();
+    fn walk(nodes: &[laminapdf::OutlineNode], depth: usize, out: &mut Vec<OutlineEntry>) {
+        for node in nodes {
+            out.push(OutlineEntry {
+                depth,
+                title: normalize(&node.title),
+                page_index: node.target.map(|target| target.page as usize),
+            });
+            walk(&node.children, depth + 1, out);
+        }
+    }
+    walk(&nodes, 0, &mut entries);
+    Ok(entries)
 }
 
 /// 搜索命中（页码从 1 开始，符合用户习惯）。

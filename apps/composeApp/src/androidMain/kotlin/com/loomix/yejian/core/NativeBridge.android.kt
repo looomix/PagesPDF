@@ -18,6 +18,21 @@ actual object NativeBridge {
     private external fun nativeExtractText(handle: Long, raw: Boolean): String
     private external fun nativeSearch(handle: Long, query: String): String
     private external fun nativeMerge(inputPaths: Array<String>, outputPath: String): Int
+    private external fun nativeOutline(handle: Long): String
+    private external fun nativePageLines(handle: Long, pageIndex: Int): String
+    private external fun nativeListAnnotations(handle: Long): String
+    private external fun nativeAddAnnotation(
+        handle: Long,
+        pageIndex: Int,
+        kind: String,
+        x0: Float,
+        y0: Float,
+        x1: Float,
+        y1: Float,
+        comment: String,
+    ): Long
+    private external fun nativeBytes(handle: Long): ByteArray
+    private external fun nativeSave(handle: Long, path: String)
     private external fun nativeClose(handle: Long)
 
     actual fun abiVersion(): Int {
@@ -63,6 +78,45 @@ actual object NativeBridge {
     actual fun merge(inputPaths: Array<String>, outputPath: String): Int {
         ensureLoaded()
         return nativeMerge(inputPaths, outputPath)
+    }
+
+    actual fun outline(handle: Long): String {
+        ensureLoaded()
+        return nativeOutline(handle)
+    }
+
+    actual fun pageLines(handle: Long, pageIndex: Int): String {
+        ensureLoaded()
+        return nativePageLines(handle, pageIndex)
+    }
+
+    actual fun listAnnotations(handle: Long): String {
+        ensureLoaded()
+        return nativeListAnnotations(handle)
+    }
+
+    actual fun addAnnotation(
+        handle: Long,
+        pageIndex: Int,
+        kind: String,
+        x0: Float,
+        y0: Float,
+        x1: Float,
+        y1: Float,
+        comment: String,
+    ): Long {
+        ensureLoaded()
+        return nativeAddAnnotation(handle, pageIndex, kind, x0, y0, x1, y1, comment)
+    }
+
+    actual fun bytes(handle: Long): ByteArray {
+        ensureLoaded()
+        return nativeBytes(handle)
+    }
+
+    actual fun save(handle: Long, path: String) {
+        ensureLoaded()
+        nativeSave(handle, path)
     }
 
     actual fun close(handle: Long) {

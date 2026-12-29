@@ -8,6 +8,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.ImageBitmap
@@ -49,3 +51,29 @@ private fun queryDisplayName(context: Context, uri: Uri): String? =
 
 actual fun decodeImageBitmap(bytes: ByteArray): ImageBitmap? =
     runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+
+@Composable
+actual fun rememberSaveDocumentPicker(onResult: (String?) -> Unit): (String, ByteArray) -> Unit {
+    val context = LocalContext.current
+    val currentOnResult by rememberUpdatedState(onResult)
+    var pendingBytes by remember { mutableStateOf<ByteArray?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        val bytes = pendingBytes
+        pendingBytes = null
+        if (uri == null || bytes == null) {
+            currentOnResult(null)
+        } else {
+            val saved = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                uri.lastPathSegment
+            }.getOrNull()
+            currentOnResult(saved)
+        }
+    }
+    return remember(launcher) {
+        { suggestedName, bytes ->
+            pendingBytes = bytes
+            launcher.launch(suggestedName)
+        }
+    }
+}

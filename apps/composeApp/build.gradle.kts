@@ -82,6 +82,7 @@ compose.desktop {
             packageVersion = "0.0.1"
             description = "PageLens offline PDF reader"
             vendor = "looomix"
+            fileAssociation("pdf", "application/pdf", "PDF Document")
         }
     }
 }

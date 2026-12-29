@@ -10,6 +10,10 @@ use pagelens_annot::{AnnotationKind, AnnotationRequest, Rect, add_annotations, l
 use pagelens_core::{PageLensError, Result, VERSION, read_file, write_atomic};
 use pagelens_render::{page_count, render_page_png};
 use pagelens_text::{extract_text, outline, search};
+use pagelens_tools::{
+    delete_pages, extract_pages, flatten_form, insert_blank_pages, reorder_pages, rotate_pages,
+    sanitise, split_every,
+};
 
 const HELP: &str = "\
 页见 PageLens CLI — 每一页，都看得见、改得动
@@ -27,6 +31,15 @@ const HELP: &str = "\
   annot list <PDF>                                   列出文档中的批注
   annot add <PDF> --page N --kind 类型 --rect x0,y0,x1,y1 [-c 文字] -o 输出.pdf
                                                      添加批注（highlight/underline/strikeout/squiggly/note）
+  pages rotate <PDF> --pages 1,3 --angle 90 -o 输出.pdf   旋转指定页（角度为 90 的倍数）
+  pages delete <PDF> --pages 1,3 -o 输出.pdf              删除指定页
+  pages extract <PDF> --pages 1,3 -o 输出.pdf             按顺序提取指定页为新 PDF
+  pages reorder <PDF> --order 3,1,2 -o 输出.pdf           按新顺序重排全部页面
+  pages insert <PDF> --at 2 [--count 1] [--size a4] -o 输出.pdf
+                                                     在第 N 页前插入空白页（位置可为总页数+1 追加）
+  pages split <PDF> --every 2 -o 前缀.pdf                 按固定页数拆分，输出 前缀-1.pdf、前缀-2.pdf …
+  flatten <PDF> -o 输出.pdf                           展平表单（填写值绘制进页面）
+  sanitise <PDF> -o 输出.pdf                          生成安全分享副本（清理元数据/脚本/隐藏内容）
   version | --version | -V                           显示版本
   help | --help | -h                                 显示本帮助
 
@@ -68,6 +81,9 @@ fn run(args: &[String]) -> Result<()> {
         "merge" => cmd_merge(rest),
         "outline" => cmd_outline(rest),
         "annot" => cmd_annot(rest),
+        "pages" => cmd_pages(rest),
+        "flatten" => cmd_flatten(rest),
+        "sanitise" => cmd_sanitise(rest),
         other => Err(PageLensError::invalid(format!(
             "未知命令：{other}（运行 pagelens --help 查看用法）"
         ))),
@@ -396,4 +412,217 @@ fn parse_rect(value: &str) -> Result<Rect> {
         width: (x1 - x0).abs(),
         height: (y1 - y0).abs(),
     })
+}
+
+fn parse_page_list(value: &str) -> Result<Vec<usize>> {
+    let mut pages = Vec::new();
+    for part in value.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        pages.push(parse_page(part)? - 1);
+    }
+    if pages.is_empty() {
+        return Err(PageLensError::invalid(
+            "页列表不能为空（示例：--pages 1,3）",
+        ));
+    }
+    Ok(pages)
+}
+
+fn parse_usize(value: &str, flag: &str) -> Result<usize> {
+    value
+        .parse::<usize>()
+        .map_err(|_| PageLensError::invalid(format!("选项 {flag} 的值无效：{value}")))
+}
+
+fn cmd_pages(args: &[String]) -> Result<()> {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return Err(PageLensError::invalid(
+            "用法：pagelens pages rotate|delete|extract|reorder|insert|split <PDF> …（运行 pagelens --help 查看）",
+        ));
+    };
+    let rest = &args[1..];
+    let mut input: Option<String> = None;
+    let mut pages: Option<Vec<usize>> = None;
+    let mut angle: Option<i32> = None;
+    let mut at: Option<usize> = None;
+    let mut count: u32 = 1;
+    let mut size = String::from("a4");
+    let mut every: Option<usize> = None;
+    let mut output: Option<String> = None;
+
+    let mut index = 0;
+    while index < rest.len() {
+        let arg = rest[index].as_str();
+        match arg {
+            "--pages" => pages = Some(parse_page_list(&next_value(rest, &mut index, arg)?)?),
+            "--order" => pages = Some(parse_page_list(&next_value(rest, &mut index, arg)?)?),
+            "--angle" => {
+                let value = next_value(rest, &mut index, arg)?;
+                angle = Some(
+                    value
+                        .parse::<i32>()
+                        .map_err(|_| PageLensError::invalid(format!("无效角度：{value}")))?,
+                );
+            }
+            "--at" => at = Some(parse_usize(&next_value(rest, &mut index, arg)?, arg)?),
+            "--count" => {
+                let value = parse_usize(&next_value(rest, &mut index, arg)?, arg)?;
+                count = u32::try_from(value)
+                    .map_err(|_| PageLensError::invalid(format!("页数过大：{value}")))?;
+            }
+            "--size" => size = next_value(rest, &mut index, arg)?,
+            "--every" => every = Some(parse_usize(&next_value(rest, &mut index, arg)?, arg)?),
+            "-o" | "--output" => output = Some(next_value(rest, &mut index, arg)?),
+            _ if arg.starts_with('-') => {
+                return Err(PageLensError::invalid(format!("未知选项：{arg}")));
+            }
+            _ if input.is_none() => input = Some(arg.to_owned()),
+            _ => return Err(PageLensError::invalid("pages 仅接受一个输入 PDF")),
+        }
+        index += 1;
+    }
+
+    let input = input.ok_or_else(|| PageLensError::invalid("pages 缺少输入 PDF"))?;
+    let bytes = read_file(&input)?;
+    let output = output.ok_or_else(|| PageLensError::invalid("pages 需要用 -o 指定输出文件"))?;
+
+    match sub {
+        "rotate" => {
+            let pages = pages.ok_or_else(|| PageLensError::invalid("pages rotate 缺少 --pages"))?;
+            let angle = angle.ok_or_else(|| PageLensError::invalid("pages rotate 缺少 --angle"))?;
+            let updated = rotate_pages(&bytes, &pages, angle)?;
+            write_atomic(&output, &updated)?;
+            println!(
+                "已旋转 {} 页（{angle}°）→ {output}（{} 字节）",
+                pages.len(),
+                updated.len()
+            );
+        }
+        "delete" => {
+            let pages = pages.ok_or_else(|| PageLensError::invalid("pages delete 缺少 --pages"))?;
+            let updated = delete_pages(&bytes, &pages)?;
+            write_atomic(&output, &updated)?;
+            println!(
+                "已删除 {} 页 → {output}（{} 字节）",
+                pages.len(),
+                updated.len()
+            );
+        }
+        "extract" => {
+            let pages =
+                pages.ok_or_else(|| PageLensError::invalid("pages extract 缺少 --pages"))?;
+            let updated = extract_pages(&bytes, &pages)?;
+            write_atomic(&output, &updated)?;
+            println!(
+                "已提取 {} 页 → {output}（{} 字节）",
+                pages.len(),
+                updated.len()
+            );
+        }
+        "reorder" => {
+            let order =
+                pages.ok_or_else(|| PageLensError::invalid("pages reorder 缺少 --order"))?;
+            let updated = reorder_pages(&bytes, &order)?;
+            write_atomic(&output, &updated)?;
+            println!(
+                "已按新顺序重排 {} 页 → {output}（{} 字节）",
+                order.len(),
+                updated.len()
+            );
+        }
+        "insert" => {
+            let at = at.ok_or_else(|| PageLensError::invalid("pages insert 缺少 --at"))?;
+            let updated = insert_blank_pages(&bytes, at.saturating_sub(1), count, &size)?;
+            write_atomic(&output, &updated)?;
+            println!(
+                "已在第 {at} 页前插入 {count} 张空白页 → {output}（{} 字节）",
+                updated.len()
+            );
+        }
+        "split" => {
+            let every = every.ok_or_else(|| PageLensError::invalid("pages split 缺少 --every"))?;
+            let parts = split_every(&bytes, every)?;
+            let (stem, directory) = split_output_prefix(&output)?;
+            for (part_index, part) in parts.iter().enumerate() {
+                let path = directory.join(format!("{stem}-{}.pdf", part_index + 1));
+                write_atomic(&path, part)?;
+                println!("已写出第 {} 份 → {}", part_index + 1, path.display());
+            }
+            println!("共拆分为 {} 份（每份 {every} 页）", parts.len());
+        }
+        other => {
+            return Err(PageLensError::invalid(format!(
+                "未知子命令：pages {other}（可用 rotate / delete / extract / reorder / insert / split）"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn split_output_prefix(output: &str) -> Result<(String, std::path::PathBuf)> {
+    let path = Path::new(output);
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .ok_or_else(|| PageLensError::invalid(format!("无效输出文件名：{output}")))?
+        .to_owned();
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    Ok((stem, directory))
+}
+
+fn single_input_with_output(args: &[String], command: &str) -> Result<(String, String)> {
+    let mut input: Option<String> = None;
+    let mut output: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        match arg {
+            "-o" | "--output" => output = Some(next_value(args, &mut index, arg)?),
+            _ if arg.starts_with('-') => {
+                return Err(PageLensError::invalid(format!("未知选项：{arg}")));
+            }
+            _ if input.is_none() => input = Some(arg.to_owned()),
+            _ => {
+                return Err(PageLensError::invalid(format!(
+                    "{command} 仅接受一个输入 PDF"
+                )));
+            }
+        }
+        index += 1;
+    }
+    let input = input.ok_or_else(|| PageLensError::invalid(format!("{command} 缺少输入 PDF")))?;
+    let output = output
+        .ok_or_else(|| PageLensError::invalid(format!("{command} 需要用 -o 指定输出文件")))?;
+    Ok((input, output))
+}
+
+fn cmd_flatten(args: &[String]) -> Result<()> {
+    let (input, output) = single_input_with_output(args, "flatten")?;
+    let bytes = read_file(&input)?;
+    let updated = flatten_form(&bytes)?;
+    write_atomic(&output, &updated)?;
+    println!("已展平表单 → {output}（{} 字节）", updated.len());
+    Ok(())
+}
+
+fn cmd_sanitise(args: &[String]) -> Result<()> {
+    let (input, output) = single_input_with_output(args, "sanitise")?;
+    let bytes = read_file(&input)?;
+    let (summary, clean) = sanitise(&bytes)?;
+    write_atomic(&output, &clean)?;
+    println!("{}", summary.to_text());
+    println!(
+        "已生成安全分享副本 → {output}（{} → {} 字节）",
+        bytes.len(),
+        clean.len()
+    );
+    Ok(())
 }

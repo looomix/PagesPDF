@@ -197,3 +197,126 @@ fn outline_of_plain_fixture_is_empty() {
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(stdout(&output).contains("没有大纲"), "{}", stdout(&output));
 }
+
+#[test]
+fn pages_commands_organise_fixture() {
+    let dir = temp_dir("pages");
+    let pdf = write_fixture(&dir);
+    let input = pdf.to_str().unwrap();
+
+    let extracted = dir.join("one.pdf");
+    let output = run(&[
+        "pages",
+        "extract",
+        input,
+        "--pages",
+        "2",
+        "-o",
+        extracted.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let info = run(&["info", extracted.to_str().unwrap()]);
+    assert!(stdout(&info).contains("页数：1"), "{}", stdout(&info));
+
+    let rotated = dir.join("rotated.pdf");
+    let output = run(&[
+        "pages",
+        "rotate",
+        input,
+        "--pages",
+        "1",
+        "--angle",
+        "90",
+        "-o",
+        rotated.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let reordered = dir.join("reordered.pdf");
+    let output = run(&[
+        "pages",
+        "reorder",
+        input,
+        "--order",
+        "2,1",
+        "-o",
+        reordered.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let inserted = dir.join("inserted.pdf");
+    let output = run(&[
+        "pages",
+        "insert",
+        input,
+        "--at",
+        "3",
+        "--count",
+        "1",
+        "--size",
+        "a4",
+        "-o",
+        inserted.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let info = run(&["info", inserted.to_str().unwrap()]);
+    assert!(stdout(&info).contains("页数：3"), "{}", stdout(&info));
+
+    let deleted = dir.join("deleted.pdf");
+    let output = run(&[
+        "pages",
+        "delete",
+        input,
+        "--pages",
+        "1",
+        "-o",
+        deleted.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let split_prefix = dir.join("split.pdf");
+    let output = run(&[
+        "pages",
+        "split",
+        input,
+        "--every",
+        "1",
+        "-o",
+        split_prefix.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(dir.join("split-1.pdf").exists());
+    assert!(dir.join("split-2.pdf").exists());
+
+    let bad = run(&[
+        "pages",
+        "rotate",
+        input,
+        "--pages",
+        "1",
+        "--angle",
+        "45",
+        "-o",
+        rotated.to_str().unwrap(),
+    ]);
+    assert!(!bad.status.success());
+}
+
+#[test]
+fn flatten_and_sanitise_succeed() {
+    let dir = temp_dir("clean");
+    let pdf = write_fixture(&dir);
+    let input = pdf.to_str().unwrap();
+
+    let flat = dir.join("flat.pdf");
+    let output = run(&["flatten", input, "-o", flat.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(flat.exists());
+
+    let clean = dir.join("clean.pdf");
+    let output = run(&["sanitise", input, "-o", clean.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("元数据"), "{}", stdout(&output));
+    let info = run(&["info", clean.to_str().unwrap()]);
+    assert!(stdout(&info).contains("页数：2"), "{}", stdout(&info));
+}

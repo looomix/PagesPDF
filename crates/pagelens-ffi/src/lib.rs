@@ -21,9 +21,10 @@ use jni::objects::{JByteArray, JObject, JObjectArray, JString};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jstring};
 
 use laminapdf::{Document, MergeInput, MergeOptions, SaveOptions};
+use pagelens_annot::{AnnotationKind, AnnotationRequest, Rect, add_annotations, list_annotations};
 use pagelens_core::{ABI_VERSION, PageLensError, Result, VERSION, read_file, write_atomic};
 use pagelens_render::{page_count, render_page_png};
-use pagelens_text::{extract_text, search};
+use pagelens_text::{extract_text, outline, page_lines, search};
 
 static VERSION_C: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
 
@@ -364,6 +365,106 @@ pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeClose<'loc
     let _ = remove_session(handle);
 }
 
+fn sanitize_field(value: &str) -> String {
+    value.replace(['\t', '\r', '\n'], " ")
+}
+
+fn rect_xyxy(rect: &Rect) -> String {
+    format!(
+        "{:.2},{:.2},{:.2},{:.2}",
+        rect.x,
+        rect.y,
+        rect.x + rect.width,
+        rect.y + rect.height
+    )
+}
+
+fn outline_string(bytes: &[u8]) -> Result<String> {
+    let entries = outline(bytes)?;
+    let lines: Vec<String> = entries
+        .into_iter()
+        .map(|entry| {
+            let page = entry
+                .page_index
+                .map(|index| index.to_string())
+                .unwrap_or_else(|| "-1".to_owned());
+            format!(
+                "{}\t{}\t{}",
+                entry.depth,
+                page,
+                sanitize_field(&entry.title)
+            )
+        })
+        .collect();
+    Ok(lines.join("\n"))
+}
+
+fn page_lines_string(bytes: &[u8], page_index: usize) -> Result<String> {
+    let lines = page_lines(bytes, page_index)?;
+    let formatted: Vec<String> = lines
+        .into_iter()
+        .map(|line| {
+            format!(
+                "{:.2},{:.2},{:.2},{:.2}\t{}",
+                line.x0,
+                line.y0,
+                line.x1,
+                line.y1,
+                sanitize_field(&line.text)
+            )
+        })
+        .collect();
+    Ok(formatted.join("\n"))
+}
+
+fn annotations_string(bytes: &[u8]) -> Result<String> {
+    let annotations = list_annotations(bytes)?;
+    let lines: Vec<String> = annotations
+        .into_iter()
+        .map(|annotation| {
+            let rect = annotation
+                .rect
+                .map(|rect| rect_xyxy(&rect))
+                .unwrap_or_else(|| "0.00,0.00,0.00,0.00".to_owned());
+            format!(
+                "{}\t{}\t{}\t{}",
+                annotation.page_index,
+                sanitize_field(&annotation.subtype),
+                rect,
+                sanitize_field(&annotation.contents)
+            )
+        })
+        .collect();
+    Ok(lines.join("\n"))
+}
+
+fn add_annotation_bytes(
+    bytes: &[u8],
+    page_index: usize,
+    kind: &str,
+    corners: [f32; 4],
+    comment: &str,
+) -> Result<Vec<u8>> {
+    let [x0, y0, x1, y1] = corners;
+    let kind = AnnotationKind::parse(kind)?;
+    let left = x0.min(x1);
+    let top = y0.min(y1);
+    let width = (x1 - x0).abs().max(1.0);
+    let height = (y1 - y0).abs().max(1.0);
+    let request = AnnotationRequest {
+        page_index,
+        kind,
+        rect: Rect {
+            x: left,
+            y: top,
+            width,
+            height,
+        },
+        comment: comment.to_owned(),
+    };
+    add_annotations(bytes, &[request], "PageLens")
+}
+
 fn collect_string_array(
     env: &mut JNIEnv<'_>,
     paths: &JObjectArray<'_>,
@@ -380,6 +481,157 @@ fn collect_string_array(
         values.push(java_string(env, &element)?);
     }
     Ok(values)
+}
+
+/// `NativeBridge.nativeOutline(handle: Long): String` —— 每行 `depth\tpageIndex\ttitle`。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeOutline<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+) -> jstring {
+    let result = session_bytes(handle).and_then(|bytes| outline_string(&bytes));
+    match result {
+        Ok(text) => new_java_string(&mut env, &text),
+        Err(error) => {
+            throw_runtime(&mut env, error.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// `NativeBridge.nativePageLines(handle: Long, pageIndex: Int): String`
+/// —— 每行 `x0,y0,x1,y1\ttext`（pt，左上角原点）。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativePageLines<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    page_index: jint,
+) -> jstring {
+    let result = (|| -> Result<String> {
+        let page_index = usize::try_from(page_index)
+            .map_err(|_| PageLensError::invalid(format!("无效页码：{page_index}")))?;
+        let bytes = session_bytes(handle)?;
+        page_lines_string(&bytes, page_index)
+    })();
+    match result {
+        Ok(text) => new_java_string(&mut env, &text),
+        Err(error) => {
+            throw_runtime(&mut env, error.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// `NativeBridge.nativeListAnnotations(handle: Long): String`
+/// —— 每行 `pageIndex\tsubtype\tx0,y0,x1,y1\tcontents`。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeListAnnotations<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+) -> jstring {
+    let result = session_bytes(handle).and_then(|bytes| annotations_string(&bytes));
+    match result {
+        Ok(text) => new_java_string(&mut env, &text),
+        Err(error) => {
+            throw_runtime(&mut env, error.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// `NativeBridge.nativeAddAnnotation(handle, pageIndex, kind, x0, y0, x1, y1, comment): Long`
+/// —— 返回写入了批注的新文档会话句柄；调用方用完应关闭旧句柄。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeAddAnnotation<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    page_index: jint,
+    kind: JString<'local>,
+    x0: jfloat,
+    y0: jfloat,
+    x1: jfloat,
+    y1: jfloat,
+    comment: JString<'local>,
+) -> jlong {
+    let kind = match java_string(&mut env, &kind) {
+        Ok(kind) => kind,
+        Err(error) => {
+            throw_runtime(&mut env, error);
+            return 0;
+        }
+    };
+    let comment = match java_string(&mut env, &comment) {
+        Ok(comment) => comment,
+        Err(error) => {
+            throw_runtime(&mut env, error);
+            return 0;
+        }
+    };
+    let result = (|| -> Result<jlong> {
+        let page_index = usize::try_from(page_index)
+            .map_err(|_| PageLensError::invalid(format!("无效页码：{page_index}")))?;
+        let bytes = session_bytes(handle)?;
+        let updated = add_annotation_bytes(&bytes, page_index, &kind, [x0, y0, x1, y1], &comment)?;
+        Ok(insert_session(updated))
+    })();
+    match result {
+        Ok(handle) => handle,
+        Err(error) => {
+            throw_runtime(&mut env, error.to_string());
+            0
+        }
+    }
+}
+
+/// `NativeBridge.nativeBytes(handle: Long): ByteArray` —— 取当前会话的完整 PDF 字节。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeBytes<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+) -> jbyteArray {
+    let result = session_bytes(handle).map(|bytes| bytes.as_ref().clone());
+    match result {
+        Ok(bytes) => match env.byte_array_from_slice(&bytes) {
+            Ok(array) => array.into_raw(),
+            Err(error) => {
+                throw_runtime(&mut env, format!("创建字节数组失败：{error}"));
+                std::ptr::null_mut()
+            }
+        },
+        Err(error) => {
+            throw_runtime(&mut env, error.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// `NativeBridge.nativeSave(handle: Long, path: String)` —— 把当前会话字节原子写入文件。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeSave<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    path: JString<'local>,
+) {
+    let path = match java_string(&mut env, &path) {
+        Ok(path) => path,
+        Err(error) => {
+            throw_runtime(&mut env, error);
+            return;
+        }
+    };
+    let result = (|| -> Result<()> {
+        let bytes = session_bytes(handle)?;
+        write_atomic(&path, &bytes)
+    })();
+    if let Err(error) = result {
+        throw_runtime(&mut env, error.to_string());
+    }
 }
 
 #[cfg(test)]

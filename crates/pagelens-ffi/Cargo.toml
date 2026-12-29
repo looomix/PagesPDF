@@ -14,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 jni = { workspace = true }
 laminapdf = { workspace = true }
+pagelens-annot = { path = "../pagelens-annot" }
 pagelens-core = { path = "../pagelens-core" }
 pagelens-render = { path = "../pagelens-render" }
 pagelens-text = { path = "../pagelens-text" }

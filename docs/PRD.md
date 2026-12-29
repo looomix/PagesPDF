@@ -6,8 +6,6 @@
 
 **开源协议**：Apache-2.0　**开放状态**：立项完成，进入 M0
 
-
-
 ***
 
 ## 1. 产品概览
@@ -172,12 +170,12 @@
 | O4  | 双层可搜索 PDF            | 在原图页上叠加不可见文字层（ToUnicode 正确）；原页面外观保持不变                          | W/A | P0  |
 | O5  | OCR 校对界面             | 识别结果按置信度着色（高 / 中 / 低），可改错字后写回文字层                               | W/A | P1  |
 | O6  | 批量 OCR               | 多文件 / 多页队列、进度、取消、失败重试                                          | W/A | P0  |
-| O7  | 导出图片                 | 页面范围、PNG/JPEG、DPI 设置（另可导出单页预览）                                 | W/A | P0  |
+| O7  | 导出图片                 | 页面范围、PNG/JPEG、DPI 设置（另可导出单页预览）                               | W/A | P0  |
 | O8  | 导出文本 / HTML          | 整篇 / 选页导出 TXT、HTML（保留基础段落）                                     | W/A | P0  |
 | O9  | PDF → Word/Excel/PPT | 标 Beta；尽力保持版式 / 表格（Windows 可用 LibreOffice 无头组件，按需下载安装；不阻塞主包）   | W   | P2  |
-| O10 | 图片 → PDF             | JPG/PNG/WebP/BMP/TIFF（多页 TIFF 视支持情况）；页面尺寸适配 / 每图一页；拖拽排序        | W/A | P0  |
+| O10 | 图片 → PDF               | JPG/PNG/WebP/BMP/TIFF（多页 TIFF 视支持情况）；页面尺寸适配 / 每图一页；拖拽排序        | W/A | P0  |
 | O11 | 文本 / Markdown → PDF  | 基础排版导出（可选）                                                     | W   | P2  |
-| O12 | Office → PDF         | Windows 可选 LibreOffice 组件（DOCX/XLSX/PPTX），标 Beta               | W   | P2  |
+| O12 | Office → PDF           | Windows 可选 LibreOffice 组件（DOCX/XLSX/PPTX），标 Beta               | W   | P2  |
 
 ### 3.8 批处理与 CLI（M3）
 
@@ -188,7 +186,7 @@
 | B1 | 批处理队列          | GUI 中排队：OCR / 压缩 / 转图 / 加水印 / 拆分合并；进度、取消、失败继续；输出到指定目录                                                 | W/A | P1  |
 | B2 | CLI 基础         | `pagelens merge / split / extract-text / to-image / watermark / compress / ocr / redact`；退出码明确；覆盖同名保护 | W   | P0  |
 | B3 | CLI 批处理脚本      | 通配符 / 目录递归、输出命名模板、`--json` 机器可读结果                                                                     | W   | P1  |
-| B4 | 命令行版本 / 帮助     | `pagelens --version`、`--help`、子命令示例                                                                   | W   | P0  |
+| B4 | 命令行版本 / 帮助     | `pagelens --version`、`--help`、子命令示例                                                                  | W   | P0  |
 | B5 | 本地 MCP / 自动化接口 | 可选：本地 stdio MCP server 或本地 API，供脚本 / Agent 驱动（默认关闭）                                                   | W   | P2  |
 
 
@@ -294,7 +292,7 @@
 | 稳定性        | pdf.js 回归语料（983 份）桌面批测 0 崩溃；损坏 PDF 给出可读错误并可尝试修复；所有保存可恢复                          |
 | 安全 / 隐私    | 主程序默认零联网（Android 不声明 INTERNET）；JS 默认禁用；权限位被遵守                                    |
 | 可访问性 / DPI | Windows 100%–200% 缩放正常；键盘全快捷键可达主要操作；对比度符合 WCAG AA 基本要求                           |
-| 安装 / 卸载    | Windows 自绘安装器：品牌配色、单文件自包含、按用户安装免管理员、可选文件关联、内置卸载器并可选删除用户数据；本机实测「安装→校验→启动→卸载」通过后发布 |
+| 安装 / 卸载    | Windows 自绘安装器：品牌配色、单文件自包含、按用户安装免管理员、**安装时自动把所有兼容格式（当前 .pdf，后续新增可打开格式同步加入）注册为系统默认打开方式**、内置卸载器并可选删除用户数据；本机实测「安装→校验→启动→卸载」通过后发布 |
 
 
 
@@ -331,3 +329,10 @@
 | AcroForm/XFA | 待 M0/M1 spike：用 `laminapdf` 表单 API 做填写 + 保存往返，并用 Chrome/Adobe 校验外观                                     |
 | Android 构建   | 云主机缺 Android SDK/NDK；需在 M0 安装 `cargo-ndk` 与 SDK/NDK 或本地构建，CI 使用 GitHub Actions                         |
 | 许可           | 每个依赖入库前记录 license 到 `THIRD_PARTY_NOTICES.md`；禁止引入 AGPL/GPL 库                                           |
+
+***
+
+## 9. 决策记录
+
+- **2026-12-29 安装器与文件关联**：软件安装时必须把当前版本支持的所有兼容格式（当前为 `.pdf`，后续新增格式随版本扩展）在本机注册为默认打开方式，Windows 安装器与 Android 清单同步声明；安装/卸载与关联逻辑的修改不因此提升版本号（保持 0.0.1 / versionCode 1 直至 M1 收官）。
+- **2026-12-29 里程碑节奏**：M1 → M2 → M3 按序连续推进，无需逐里程碑等待确认；每个里程碑完成后推送并跑通 CI。

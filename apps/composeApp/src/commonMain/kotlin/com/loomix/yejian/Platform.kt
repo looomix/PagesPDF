@@ -18,3 +18,10 @@ expect fun rememberDocumentPicker(onPicked: (PickedDocument) -> Unit): () -> Uni
 
 /** 将 Rust 内核输出的 PNG 字节解码为 Compose 图像。 */
 expect fun decodeImageBitmap(bytes: ByteArray): ImageBitmap?
+
+/**
+ * 保存文档：触发函数接收建议文件名与字节内容，由各端调用系统保存对话框写出 PDF。
+ * 若用户取消保存，[onResult] 收到 null；成功时收到保存后的名称或路径。
+ */
+@Composable
+expect fun rememberSaveDocumentPicker(onResult: (String?) -> Unit): (String, ByteArray) -> Unit

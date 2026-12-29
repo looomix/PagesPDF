@@ -59,6 +59,37 @@ class NativeBridgeTest {
         }
     }
 
+
+    @Test
+    fun readsLinesOutlineAndWritesAnnotations() {
+        val doc = PdfDocument.openBytes(miniPdf())
+        try {
+            val lines = doc.pageLines(0)
+            assertTrue(lines.isNotEmpty(), "第一页应有文本行")
+            val line = lines.first { "Hello PageLens" in it.text }
+            assertTrue(line.x1 > line.x0 && line.y1 > line.y0, "文本行包围盒应有效")
+
+            assertTrue(doc.outline().isEmpty(), "测试 PDF 无大纲")
+            assertTrue(doc.annotations().isEmpty(), "测试 PDF 初始无批注")
+
+            val annotated = doc.withAnnotation(0, "highlight", line.x0, line.y0, line.x1, line.y1, "重点")
+            try {
+                val annotations = annotated.annotations()
+                assertEquals(1, annotations.size)
+                assertEquals("Highlight", annotations.first().subtype)
+                assertEquals(0, annotations.first().pageIndex)
+                assertEquals("重点", annotations.first().contents)
+                val bytes = annotated.bytes()
+                assertTrue(bytes.size > miniPdf().size, "批注后字节应增长")
+                assertTrue(String(bytes, 0, 5) == "%PDF-", "仍应是合法 PDF")
+            } finally {
+                annotated.close()
+            }
+        } finally {
+            doc.close()
+        }
+    }
+
     @Test
     fun rejectsInvalidPdf() {
         var failed = false

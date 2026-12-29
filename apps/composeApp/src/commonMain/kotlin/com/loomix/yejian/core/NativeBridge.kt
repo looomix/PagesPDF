@@ -16,5 +16,20 @@ expect object NativeBridge {
     /** 返回每行 `页码\t摘要` 的命中文本，页码从 1 开始。 */
     fun search(handle: Long, query: String): String
     fun merge(inputPaths: Array<String>, outputPath: String): Int
+    fun outline(handle: Long): String
+    fun pageLines(handle: Long, pageIndex: Int): String
+    fun listAnnotations(handle: Long): String
+    fun addAnnotation(
+        handle: Long,
+        pageIndex: Int,
+        kind: String,
+        x0: Float,
+        y0: Float,
+        x1: Float,
+        y1: Float,
+        comment: String,
+    ): Long
+    fun bytes(handle: Long): ByteArray
+    fun save(handle: Long, path: String)
     fun close(handle: Long)
 }

@@ -33,3 +33,27 @@ actual fun rememberDocumentPicker(onPicked: (PickedDocument) -> Unit): () -> Uni
 
 actual fun decodeImageBitmap(bytes: ByteArray): ImageBitmap? =
     runCatching { Image.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
+
+@Composable
+actual fun rememberSaveDocumentPicker(onResult: (String?) -> Unit): (String, ByteArray) -> Unit {
+    val currentOnResult by rememberUpdatedState(onResult)
+    return remember {
+        { suggestedName, bytes ->
+            val dialog = FileDialog(null as Frame?, "保存 PDF", FileDialog.SAVE)
+            dialog.file = suggestedName
+            dialog.isVisible = true
+            val directory = dialog.directory
+            val file = dialog.file
+            if (directory == null || file == null) {
+                currentOnResult(null)
+            } else {
+                val target = File(directory, file)
+                val saved = runCatching {
+                    target.writeBytes(bytes)
+                    target.absolutePath
+                }.getOrNull()
+                currentOnResult(saved)
+            }
+        }
+    }
+}

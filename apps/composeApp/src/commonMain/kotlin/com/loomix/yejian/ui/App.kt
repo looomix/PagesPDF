@@ -60,9 +60,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.loomix.yejian.decodeImageBitmap
 import com.loomix.yejian.rememberDocumentPicker
+import com.loomix.yejian.rememberSaveDocumentPicker
+import com.loomix.yejian.core.AnnotationItem
 import com.loomix.yejian.core.NativeBridge
+import com.loomix.yejian.core.OutlineEntry
 import com.loomix.yejian.core.PdfDocument
 import com.loomix.yejian.core.SearchHit
+import com.loomix.yejian.core.TextLineBox
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,13 +77,28 @@ import kotlin.math.roundToInt
 import kotlin.time.TimeSource
 
 @Composable
-fun App(initialPath: String? = null) {
+fun App(
+    initialPath: String? = null,
+    initialBytes: ByteArray? = null,
+    initialName: String? = null,
+) {
     PageLensTheme {
         val scope = rememberCoroutineScope()
         var document by remember { mutableStateOf<PdfDocument?>(null) }
         var documentName by remember { mutableStateOf("") }
         var isOpening by remember { mutableStateOf(false) }
         var errorMessage by remember { mutableStateOf<String?>(null) }
+        var noticeMessage by remember { mutableStateOf<String?>(null) }
+
+        val saveDocument = rememberSaveDocumentPicker { saved ->
+            if (saved != null) noticeMessage = "已保存：$saved" else noticeMessage = null
+        }
+
+        val replaceDocument: (PdfDocument) -> Unit = { opened ->
+            val previous = document
+            document = opened
+            previous?.let { runCatching { it.close() } }
+        }
 
         val pickDocument = rememberDocumentPicker { picked ->
             if (!isOpening) {
@@ -91,10 +110,8 @@ fun App(initialPath: String? = null) {
                     }
                     isOpening = false
                     result.onSuccess { opened ->
-                        val previous = document
-                        document = opened
+                        replaceDocument(opened)
                         documentName = picked.displayName
-                        previous?.let { runCatching { it.close() } }
                     }.onFailure { failure ->
                         errorMessage = "无法打开 ${picked.displayName}：${failure.message ?: failure}"
                     }
@@ -102,7 +119,21 @@ fun App(initialPath: String? = null) {
             }
         }
 
-        LaunchedEffect(initialPath) {
+        LaunchedEffect(initialPath, initialBytes, initialName) {
+            if (initialBytes != null) {
+                isOpening = true
+                val result = runCatching {
+                    withContext(Dispatchers.Default) { PdfDocument.openBytes(initialBytes) }
+                }
+                isOpening = false
+                result.onSuccess { opened ->
+                    replaceDocument(opened)
+                    documentName = initialName?.takeIf { it.isNotBlank() } ?: "文档.pdf"
+                }.onFailure { failure ->
+                    errorMessage = "无法打开 ${initialName ?: "文档"}：${failure.message ?: failure}"
+                }
+                return@LaunchedEffect
+            }
             val path = initialPath?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
             isOpening = true
             val result = runCatching {
@@ -110,7 +141,7 @@ fun App(initialPath: String? = null) {
             }
             isOpening = false
             result.onSuccess { opened ->
-                document = opened
+                replaceDocument(opened)
                 documentName = path.substringAfterLast('/').substringAfterLast('\\')
             }.onFailure { failure ->
                 errorMessage = "无法打开 $path：${failure.message ?: failure}"
@@ -130,14 +161,23 @@ fun App(initialPath: String? = null) {
                     if (current == null) {
                         EmptyState(isOpening = isOpening, onOpen = pickDocument)
                     } else {
-                        ReaderScreen(document = current, documentName = documentName)
+                        ReaderScreen(
+                            document = current,
+                            documentName = documentName,
+                            onDocumentReplaced = replaceDocument,
+                            onSave = saveDocument,
+                        )
                     }
                 }
             }
-            errorMessage?.let { message ->
+            val bannerText = errorMessage ?: noticeMessage
+            bannerText?.let { message ->
                 ErrorBanner(
                     text = message,
-                    onDismiss = { errorMessage = null },
+                    onDismiss = {
+                        errorMessage = null
+                        noticeMessage = null
+                    },
                     modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
                 )
             }
@@ -401,10 +441,15 @@ private fun DividerLine() {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun ReaderScreen(document: PdfDocument, documentName: String) {
+private fun ReaderScreen(
+    document: PdfDocument,
+    documentName: String,
+    onDocumentReplaced: (PdfDocument) -> Unit,
+    onSave: (String, ByteArray) -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val pageCount = remember(document) { runCatching { document.pageCount }.getOrDefault(0) }
-    val controller = remember(document) { ReaderController(document, scope, pageCount) }
+    val controller = remember(document) { ReaderController(document, scope, pageCount, documentName, onDocumentReplaced, onSave) }
     DisposableEffect(controller) {
         onDispose { controller.dispose() }
     }
@@ -428,6 +473,9 @@ private class ReaderController(
     private val document: PdfDocument,
     private val scope: CoroutineScope,
     val pageCount: Int,
+    private val documentName: String,
+    private val onDocumentReplaced: (PdfDocument) -> Unit,
+    private val onSave: (String, ByteArray) -> Unit,
 ) {
     var pageIndex by mutableStateOf(0)
         private set
@@ -459,6 +507,32 @@ private class ReaderController(
     var searchError by mutableStateOf<String?>(null)
         private set
 
+    var outline by mutableStateOf<List<OutlineEntry>?>(null)
+        private set
+    var outlineError by mutableStateOf<String?>(null)
+        private set
+
+    var annotations by mutableStateOf<List<AnnotationItem>?>(null)
+        private set
+    var annotationsError by mutableStateOf<String?>(null)
+        private set
+
+    var pageLines by mutableStateOf<List<TextLineBox>?>(null)
+        private set
+    var linesPage by mutableStateOf(-1)
+        private set
+    var linesError by mutableStateOf<String?>(null)
+        private set
+
+    var annotating by mutableStateOf(false)
+        private set
+    var notice by mutableStateOf<String?>(null)
+        private set
+
+    private var outlineJob: Job? = null
+    private var annotationsJob: Job? = null
+    private var linesJob: Job? = null
+    private var saveJob: Job? = null
     private var renderJob: Job? = null
     private var textJob: Job? = null
     private var searchJob: Job? = null
@@ -566,7 +640,101 @@ private class ReaderController(
         }
     }
 
+    fun ensureOutline() {
+        if (outline != null || outlineJob?.isActive == true) return
+        outlineError = null
+        outlineJob = scope.launch {
+            try {
+                outline = withContext(Dispatchers.Default) { document.outline() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                outlineError = failure.message ?: failure.toString()
+            }
+        }
+    }
+
+    fun refreshAnnotations() {
+        annotationsJob?.cancel()
+        annotationsError = null
+        annotationsJob = scope.launch {
+            try {
+                annotations = withContext(Dispatchers.Default) { document.annotations() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                annotations = emptyList()
+                annotationsError = failure.message ?: failure.toString()
+            }
+        }
+    }
+
+    fun ensurePageLines() {
+        if (linesPage == pageIndex && (pageLines != null || linesJob?.isActive == true)) return
+        linesJob?.cancel()
+        val target = pageIndex
+        linesPage = target
+        linesError = null
+        pageLines = null
+        linesJob = scope.launch {
+            try {
+                val loaded = withContext(Dispatchers.Default) { document.pageLines(target) }
+                if (target == linesPage) pageLines = loaded
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                if (target == linesPage) linesError = failure.message ?: failure.toString()
+            }
+        }
+    }
+
+    fun requestAnnotation(kind: String, line: TextLineBox, comment: String) {
+        if (annotating) return
+        annotating = true
+        notice = null
+        val page = pageIndex
+        val bounds = when (kind) {
+            "note" -> floatArrayOf(line.x1 + 6f, line.y0, line.x1 + 30f, line.y1)
+            else -> floatArrayOf(line.x0, line.y0, line.x1, line.y1)
+        }
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.Default) {
+                    document.withAnnotation(page, kind, bounds[0], bounds[1], bounds[2], bounds[3], comment)
+                }
+            }
+            result.onSuccess { updated ->
+                notice = "已添加批注，正在保存到文档…"
+                onDocumentReplaced(updated)
+            }.onFailure { failure ->
+                notice = "添加批注失败：${failure.message ?: failure}"
+            }
+            annotating = false
+        }
+    }
+
+    fun saveAs() {
+        if (saveJob?.isActive == true) return
+        notice = "正在准备另存为…"
+        saveJob = scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.Default) { document.bytes() }
+            }
+            result.onSuccess { bytes ->
+                val base = documentName.substringAfterLast('/').substringAfterLast('\\')
+                val suggested = if (base.endsWith(".pdf", ignoreCase = true)) base else "${base.ifBlank { "document" }}.pdf"
+                onSave(suggested, bytes)
+            }.onFailure { failure ->
+                notice = "读取文档失败：${failure.message ?: failure}"
+            }
+        }
+    }
+
     fun dispose() {
+        outlineJob?.cancel()
+        annotationsJob?.cancel()
+        linesJob?.cancel()
+        saveJob?.cancel()
         renderJob?.cancel()
         textJob?.cancel()
         searchJob?.cancel()
@@ -627,6 +795,8 @@ private fun CompactReader(controller: ReaderController, documentName: String) {
                 )
             }
             ZoomControls(controller)
+            Spacer(Modifier.width(4.dp))
+            PillButton(text = "保存", onClick = { controller.saveAs() }, compact = true)
         }
         DividerLine()
         Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -746,6 +916,10 @@ private fun ReaderToolbar(controller: ReaderController, compact: Boolean) {
         }
         Spacer(Modifier.weight(1f))
         ZoomControls(controller)
+        if (!compact) {
+            Spacer(Modifier.width(8.dp))
+            PillButton(text = "另存为", onClick = { controller.saveAs() }, compact = true)
+        }
     }
 }
 
@@ -918,6 +1092,8 @@ private fun PageCanvas(controller: ReaderController, modifier: Modifier = Modifi
 
 private enum class RightPanel(val label: String) {
     Text("文本"),
+    Outline("大纲"),
+    Annot("批注"),
     Search("搜索"),
 }
 
@@ -928,8 +1104,16 @@ private fun RightPanelPane(
     onPanelChange: (RightPanel) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    LaunchedEffect(panel, controller) {
-        if (panel == RightPanel.Text) controller.ensureText()
+    LaunchedEffect(panel, controller, controller.pageIndex) {
+        when (panel) {
+            RightPanel.Text -> controller.ensureText()
+            RightPanel.Outline -> controller.ensureOutline()
+            RightPanel.Annot -> {
+                controller.refreshAnnotations()
+                controller.ensurePageLines()
+            }
+            RightPanel.Search -> Unit
+        }
     }
     Column(modifier.background(Panel)) {
         Row(
@@ -961,10 +1145,208 @@ private fun RightPanelPane(
         Box(Modifier.fillMaxSize()) {
             when (panel) {
                 RightPanel.Text -> TextPanel(controller)
+                RightPanel.Outline -> OutlinePanel(controller)
+                RightPanel.Annot -> AnnotationsPanel(controller)
                 RightPanel.Search -> SearchPanel(controller)
             }
         }
     }
+}
+
+
+@Composable
+private fun OutlinePanel(controller: ReaderController) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp)) {
+        val entries = controller.outline
+        when {
+            controller.outlineError != null -> Text(
+                text = "读取大纲失败：${controller.outlineError}",
+                fontSize = 12.sp,
+                color = Seal,
+            )
+            entries == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Accent, strokeWidth = 2.dp)
+                Spacer(Modifier.width(10.dp))
+                Text("正在读取大纲…", fontSize = 12.sp, color = InkSoft)
+            }
+            entries.isEmpty() -> Text(
+                text = "这份文档没有书签大纲。",
+                fontSize = 12.sp,
+                color = InkSoft,
+                lineHeight = 18.sp,
+            )
+            else -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                items(entries) { entry ->
+                    val target = entry.pageIndex
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = target != null) { target?.let { controller.goTo(it) } }
+                            .padding(start = (10 + entry.depth * 14).dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = entry.title,
+                            modifier = Modifier.weight(1f),
+                            fontSize = 12.sp,
+                            color = if (target != null) Ink else InkSoft,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        target?.let { page ->
+                            Spacer(Modifier.width(8.dp))
+                            Text("${page + 1}", fontSize = 11.sp, color = Accent)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnnotationsPanel(controller: ReaderController) {
+    var comment by remember(controller) { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp)) {
+        Text("添加批注", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = comment,
+            onValueChange = { comment = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("批注文字（可选）", fontSize = 12.sp) },
+            textStyle = TextStyle(fontSize = 12.sp),
+        )
+        Spacer(Modifier.height(8.dp))
+        Text("点选第 ${controller.pageIndex + 1} 页的一行文本：", fontSize = 11.sp, color = InkSoft)
+        Spacer(Modifier.height(4.dp))
+        Box(Modifier.fillMaxWidth().height(168.dp)) {
+            val lines = controller.pageLines
+            when {
+                controller.linesError != null -> Text(
+                    "读取文本行失败：${controller.linesError}",
+                    fontSize = 11.sp,
+                    color = Seal,
+                )
+                lines == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), color = Accent, strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("正在读取文本行…", fontSize = 11.sp, color = InkSoft)
+                }
+                lines.isEmpty() -> Text("本页没有可标注的文本行（可能是扫描页）。", fontSize = 11.sp, color = InkSoft)
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    items(lines) { line ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Paper)
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                line.text,
+                                fontSize = 11.sp,
+                                color = Ink,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                listOf("highlight" to "高亮", "underline" to "下划线", "strikeout" to "删除线", "note" to "便签")
+                                    .forEach { (kind, label) ->
+                                        Text(
+                                            text = label,
+                                            fontSize = 11.sp,
+                                            color = Accent,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable(enabled = !controller.annotating) {
+                                                    controller.requestAnnotation(kind, line, comment)
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                                        )
+                                    }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        DividerLine()
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("已有批注", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+            Spacer(Modifier.weight(1f))
+            val count = controller.annotations?.size
+            Text(
+                text = if (count == null) "…" else "$count 条",
+                fontSize = 11.sp,
+                color = InkSoft,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        when {
+            controller.annotationsError != null -> Text(
+                "读取批注失败：${controller.annotationsError}",
+                fontSize = 11.sp,
+                color = Seal,
+            )
+            controller.annotations == null -> Text("正在读取批注…", fontSize = 11.sp, color = InkSoft)
+            controller.annotations.orEmpty().isEmpty() -> Text("文档里还没有批注。", fontSize = 11.sp, color = InkSoft)
+            else -> LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(controller.annotations.orEmpty()) { annotation ->
+                    Surface(
+                        onClick = { controller.goTo(annotation.pageIndex) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        color = Paper,
+                        border = BorderStroke(1.dp, DividerColor),
+                    ) {
+                        Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                            Text(
+                                "第 ${annotation.pageIndex + 1} 页 · ${annotationLabel(annotation.subtype)}",
+                                fontSize = 11.sp,
+                                color = Accent,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                annotation.contents.ifBlank { "（无文字）" },
+                                fontSize = 11.sp,
+                                color = Ink,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun annotationLabel(subtype: String): String = when (subtype) {
+    "Highlight" -> "高亮"
+    "Underline" -> "下划线"
+    "StrikeOut" -> "删除线"
+    "Squiggly" -> "波浪线"
+    "Text" -> "便签"
+    "FreeText" -> "文本框"
+    "Ink" -> "手绘"
+    else -> subtype
 }
 
 @Composable

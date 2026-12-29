@@ -8,10 +8,10 @@
 | vello_cpu | 0.4.x | Apache-2.0 OR MIT | hayro 的 CPU 光栅化后端 | 随 hayro 引入 |
 | [laminapdf](https://github.com/laudebugs/laminapdf) | 0.9.0 | MIT OR Apache-2.0 | 文本提取/阅读顺序、页面合并、表单/编辑等加速库（M0 已用于文本提取与合并） | 采用前持续复核 |
 | [unicode-normalization](https://crates.io/crates/unicode-normalization) | 0.1.x | MIT OR Apache-2.0 | 文本搜索/复制视图的 NFKC 归一化（康熙部首/兼容区字符修复） | 已采用 |
-| jni（crate） | 待定 | MIT OR Apache-2.0 | Android JNI 绑定（若不用 UniFFI） | 计划 |
-| UniFFI | 待定 | MPL-2.0 | Rust → Kotlin 类型安全绑定（与手写 JNI 二选一） | 评估中 |
-| Kotlin / Compose Multiplatform | 待定 | Apache-2.0 | Windows + Android 共享 UI | 计划 |
-| AndroidX / Jetpack Compose | 待定 | Apache-2.0 | Android UI | 计划 |
+| [jni](https://crates.io/crates/jni) | 0.21.1 | MIT OR Apache-2.0 | Windows JVM 与 Android 共用的 Rust ↔ Kotlin JNI 绑定（手写导出，未采用 UniFFI） | 已采用 |
+| [Kotlin](https://kotlinlang.org/) / [Compose Multiplatform](https://www.jetbrains.com/lp/compose-multiplatform/) | Kotlin 2.1.21 / Compose 1.8.2 | Apache-2.0 | Windows + Android 共享 UI | 已采用 |
+| [kotlinx-coroutines](https://github.com/Kotlin/kotlinx.coroutines) | 1.10.1 | Apache-2.0 | 协程与后台渲染调度 | 已采用 |
+| AndroidX Activity Compose | 1.10.1 | Apache-2.0 | Android 入口与系统文件选择器 | 已采用 |
 | ONNX Runtime（`ort` crate） | 待定 | MIT | 本地 OCR 推理 | 计划 |
 | RapidOCR 模型 | 待定 | Apache-2.0 | 离线中英文 OCR 模型 | 计划 |
 | Tesseract | 待定 | Apache-2.0 | 可选 OCR 备选引擎 | 可选 |

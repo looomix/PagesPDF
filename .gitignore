@@ -16,6 +16,7 @@ captures/
 *.keystore
 *.jks
 keystore.properties
+apps/composeApp/src/androidMain/jniLibs/
 
 # IDE
 .idea/

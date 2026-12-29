@@ -6,13 +6,17 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "页见 PageLens FFI 边界（M0 版本探针；UniFFI/JNI 绑定后续落地）"
+description = "页见 PageLens FFI / JNI 边界（Windows JVM 与 Android 共用）"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+jni = { workspace = true }
+laminapdf = { workspace = true }
 pagelens-core = { path = "../pagelens-core" }
+pagelens-render = { path = "../pagelens-render" }
+pagelens-text = { path = "../pagelens-text" }
 
 [lints]
 workspace = true

@@ -17,10 +17,11 @@ edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/looomix/PageLens"
 authors = ["looomix"]
-rust-version = "1.89"
+rust-version = "1.97"
 
 [workspace.dependencies]
 hayro = "=0.10.0"
+jni = "=0.21.1"
 laminapdf = "=0.9.0"
 unicode-normalization = "0.1.24"
 

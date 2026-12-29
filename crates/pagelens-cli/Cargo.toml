@@ -1,0 +1,22 @@
+[package]
+name = "pagelens-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "页见 PageLens 命令行工具（M0 最小闭环：渲染/提取/搜索/合并）"
+
+[[bin]]
+name = "pagelens"
+path = "src/main.rs"
+
+[dependencies]
+laminapdf = { workspace = true }
+pagelens-core = { path = "../pagelens-core" }
+pagelens-render = { path = "../pagelens-render" }
+pagelens-text = { path = "../pagelens-text" }
+
+[lints]
+workspace = true

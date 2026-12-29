@@ -1,0 +1,16 @@
+[package]
+name = "pagelens-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "页见 PageLens 页面整理、表单展平与文档清理（M2 内核能力）"
+
+[dependencies]
+laminapdf = { workspace = true }
+pagelens-core = { path = "../pagelens-core" }
+
+[lints]
+workspace = true

@@ -6,9 +6,10 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "页见 PageLens 批注与表单层（M0 骨架，M1/M2 落地）"
+description = "页见 PageLens 批注与表单层：文本标记、便签与后续表单/安全能力"
 
 [dependencies]
+laminapdf = { workspace = true }
 pagelens-core = { path = "../pagelens-core" }
 
 [lints]

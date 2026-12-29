@@ -40,6 +40,14 @@ actual object NativeBridge {
         y1: Float,
         comment: String,
     ): Long
+    private external fun nativeOrganise(
+        handle: Long,
+        op: String,
+        pages: IntArray,
+        value: Int,
+        count: Int,
+        text: String,
+    ): Long
     private external fun nativeBytes(handle: Long): ByteArray
     private external fun nativeSave(handle: Long, path: String)
     private external fun nativeClose(handle: Long)
@@ -116,6 +124,18 @@ actual object NativeBridge {
     ): Long {
         ensureLoaded()
         return nativeAddAnnotation(handle, pageIndex, kind, x0, y0, x1, y1, comment)
+    }
+
+    actual fun organise(
+        handle: Long,
+        op: String,
+        pages: IntArray,
+        value: Int,
+        count: Int,
+        text: String,
+    ): Long {
+        ensureLoaded()
+        return nativeOrganise(handle, op, pages, value, count, text)
     }
 
     actual fun bytes(handle: Long): ByteArray {

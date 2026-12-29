@@ -91,6 +91,54 @@ class NativeBridgeTest {
     }
 
     @Test
+    fun organisesPagesFlattensAndSanitises() {
+        val doc = PdfDocument.openBytes(miniPdf())
+        try {
+            val extracted = doc.extracted(listOf(1))
+            try {
+                assertEquals(1, extracted.pageCount)
+            } finally {
+                extracted.close()
+            }
+            val rotated = doc.rotated(listOf(0), 90)
+            try {
+                assertEquals(2, rotated.pageCount)
+            } finally {
+                rotated.close()
+            }
+            val inserted = doc.withBlankPages(at = 1, count = 1, size = "a4")
+            try {
+                assertEquals(3, inserted.pageCount)
+            } finally {
+                inserted.close()
+            }
+            val deleted = doc.deleted(listOf(0))
+            try {
+                assertEquals(1, deleted.pageCount)
+            } finally {
+                deleted.close()
+            }
+            val flattened = doc.flattened()
+            try {
+                assertEquals(2, flattened.pageCount)
+            } finally {
+                flattened.close()
+            }
+            val clean = doc.sanitised()
+            try {
+                val bytes = clean.bytes()
+                assertTrue(String(bytes, 0, 5) == "%PDF-", "清理结果仍应是合法 PDF")
+                assertEquals(2, clean.pageCount)
+            } finally {
+                clean.close()
+            }
+            assertEquals(2, doc.pageCount, "整理操作不应修改原会话")
+        } finally {
+            doc.close()
+        }
+    }
+
+    @Test
     fun rejectsInvalidPdf() {
         var failed = false
         try {

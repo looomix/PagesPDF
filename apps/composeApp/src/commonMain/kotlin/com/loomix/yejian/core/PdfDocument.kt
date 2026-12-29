@@ -92,6 +92,34 @@ class PdfDocument private constructor(val handle: Long) : AutoCloseable {
         NativeBridge.addAnnotation(handle, pageIndex, kind, x0, y0, x1, y1, comment),
     )
 
+    /** 旋转指定页（0 起始，角度为 90 的倍数），返回新文档；原文档保持不变。 */
+    fun rotated(pages: List<Int>, degrees: Int): PdfDocument =
+        PdfDocument(NativeBridge.organise(handle, "rotate", pages.toIntArray(), degrees, 0, ""))
+
+    /** 删除指定页（0 起始），返回新文档。 */
+    fun deleted(pages: List<Int>): PdfDocument =
+        PdfDocument(NativeBridge.organise(handle, "delete", pages.toIntArray(), 0, 0, ""))
+
+    /** 按给定顺序提取页为新文档。 */
+    fun extracted(pages: List<Int>): PdfDocument =
+        PdfDocument(NativeBridge.organise(handle, "extract", pages.toIntArray(), 0, 0, ""))
+
+    /** 按新顺序重排全部页面（必须是 0 起始的全部页号的一个排列），返回新文档。 */
+    fun reordered(order: List<Int>): PdfDocument =
+        PdfDocument(NativeBridge.organise(handle, "reorder", order.toIntArray(), 0, 0, ""))
+
+    /** 在第 [at] 页之前插入 [count] 张空白页（`at` 等于页数表示追加到末尾）。 */
+    fun withBlankPages(at: Int, count: Int, size: String = "a4"): PdfDocument =
+        PdfDocument(NativeBridge.organise(handle, "insert", IntArray(0), at, count, size))
+
+    /** 展平表单，返回新文档。 */
+    fun flattened(): PdfDocument =
+        PdfDocument(NativeBridge.organise(handle, "flatten", IntArray(0), 0, 0, ""))
+
+    /** 生成安全分享副本（清理元数据、批注、附件、脚本与隐藏内容），返回新文档。 */
+    fun sanitised(): PdfDocument =
+        PdfDocument(NativeBridge.organise(handle, "sanitise", IntArray(0), 0, 0, ""))
+
     /** 当前文档完整字节（包含尚未另存的批注修改）。 */
     fun bytes(): ByteArray = NativeBridge.bytes(handle)
 

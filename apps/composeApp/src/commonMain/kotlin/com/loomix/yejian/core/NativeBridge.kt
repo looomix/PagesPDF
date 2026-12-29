@@ -29,6 +29,13 @@ expect object NativeBridge {
         y1: Float,
         comment: String,
     ): Long
+
+    /**
+     * 页面整理：对会话执行 [op]（rotate/delete/extract/reorder/insert/flatten/sanitise）并返回新句柄。
+     * pages 为 0 起始页索引（rotate/delete/extract/reorder 使用）；insert 时 value 为插入位置、count 为页数、text 为尺寸名；
+     * rotate 时 value 为角度。
+     */
+    fun organise(handle: Long, op: String, pages: IntArray, value: Int, count: Int, text: String): Long
     fun bytes(handle: Long): ByteArray
     fun save(handle: Long, path: String)
     fun close(handle: Long)

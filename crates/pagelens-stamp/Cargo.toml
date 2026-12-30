@@ -1,0 +1,16 @@
+[package]
+name = "pagelens-stamp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "页见 PageLens 页面标记：文字水印与页眉页脚（M2）"
+
+[dependencies]
+laminapdf = { workspace = true }
+pagelens-core = { path = "../pagelens-core" }
+
+[lints]
+workspace = true

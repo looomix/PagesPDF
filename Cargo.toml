@@ -8,6 +8,7 @@ members = [
     "crates/pagelens-tools",
     "crates/pagelens-security",
     "crates/pagelens-meta",
+    "crates/pagelens-stamp",
     "crates/pagelens-ocr",
     "crates/pagelens-convert",
     "crates/pagelens-cli",

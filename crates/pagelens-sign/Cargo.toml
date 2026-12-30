@@ -1,0 +1,16 @@
+[package]
+name = "pagelens-sign"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "页见 PageLens 数字签名与验签（M2）：ECDSA PKCS#8 签名、签名完整性校验与信任报告"
+
+[dependencies]
+laminapdf = { workspace = true, features = ["software-signer", "software-verifier"] }
+pagelens-core = { path = "../pagelens-core" }
+
+[lints]
+workspace = true

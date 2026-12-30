@@ -23,6 +23,9 @@ pagelens-security = { path = "../pagelens-security" }
 pagelens-meta = { path = "../pagelens-meta" }
 pagelens-paper = { path = "../pagelens-paper" }
 pagelens-stamp = { path = "../pagelens-stamp" }
+pagelens-redact = { path = "../pagelens-redact" }
+pagelens-optimize = { path = "../pagelens-optimize" }
+pagelens-sign = { path = "../pagelens-sign" }
 
 [lints]
 workspace = true

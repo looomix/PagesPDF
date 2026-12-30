@@ -16,9 +16,14 @@ path = "src/main.rs"
 name = "pagelens-admin"
 path = "src/bin/pagelens-admin.rs"
 
+[[bin]]
+name = "pagelens-export"
+path = "src/bin/pagelens-export.rs"
+
 [dependencies]
 laminapdf = { workspace = true }
 pagelens-annot = { path = "../pagelens-annot" }
+pagelens-convert = { path = "../pagelens-convert" }
 pagelens-core = { path = "../pagelens-core" }
 pagelens-meta = { path = "../pagelens-meta" }
 pagelens-render = { path = "../pagelens-render" }

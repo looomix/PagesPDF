@@ -6,9 +6,11 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "页见 PageLens 转换层（M0 骨架，M3 落地导出/图片转 PDF/Office sidecar）"
+description = "页见 PageLens 转换层：页面图片导出、文本/HTML 导出、图片转 PDF"
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["bmp", "tiff", "webp"] }
+jpeg-encoder = "0.6"
 laminapdf = { workspace = true }
 pagelens-core = { path = "../pagelens-core" }
 pagelens-render = { path = "../pagelens-render" }
@@ -16,3 +18,6 @@ pagelens-text = { path = "../pagelens-text" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+png = "0.18"

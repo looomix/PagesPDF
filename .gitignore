@@ -43,3 +43,6 @@ tests/corpus/files/
 # Logs / temp
 *.log
 .tmp/
+
+# OCR ONNX models (downloaded by scripts/fetch-ocr-models.py; keys.txt is tracked)
+crates/pagelens-ocr/models/*.onnx

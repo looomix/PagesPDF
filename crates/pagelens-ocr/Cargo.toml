@@ -6,10 +6,15 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "页见 PageLens 离线 OCR 层（M0 骨架，M3 落地 RapidOCR/ort）"
+description = "页见 PageLens 离线 OCR 层：RapidOCR（PP-OCRv4）ONNX 推理、双层可搜索 PDF"
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+jpeg-encoder = "0.6"
+laminapdf = { workspace = true }
+ort = "=2.0.0-rc.15"
 pagelens-core = { path = "../pagelens-core" }
+pagelens-render = { path = "../pagelens-render" }
 
 [lints]
 workspace = true

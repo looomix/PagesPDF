@@ -45,4 +45,4 @@
 ## 已知边界
 
 - 真正应用密文涂黑需后续用整页栅格化重绘或自研内容流删除实现（`laminapdf 0.9.0` 稳定 API 只能标记）。
-- JPEG 导出、图片转 PDF、OCR、批处理、Office 转换在本阶段尚未接入。
+- JPEG/PNG 批量导出、图片转 PDF、离线 OCR 与双层可搜索 PDF、批处理（`pagelens batch`）已接入；Office 转换（LibreOffice sidecar）为可选 Beta 项。

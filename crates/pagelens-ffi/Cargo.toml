@@ -26,6 +26,8 @@ pagelens-stamp = { path = "../pagelens-stamp" }
 pagelens-redact = { path = "../pagelens-redact" }
 pagelens-optimize = { path = "../pagelens-optimize" }
 pagelens-sign = { path = "../pagelens-sign" }
+pagelens-convert = { path = "../pagelens-convert" }
+pagelens-ocr = { path = "../pagelens-ocr" }
 
 [lints]
 workspace = true

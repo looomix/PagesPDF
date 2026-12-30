@@ -75,6 +75,33 @@ expect object NativeBridge {
     /** 统一页面纸张并返回新句柄；`sizeName` 为 a3/a4/a5/a6/letter/legal。 */
     fun resizePages(handle: Long, pages: IntArray, sizeName: String): Long
 
+    /** 对指定页应用密文涂黑并返回新句柄；`rects` 为扁平的 [x, y, 宽, 高, ...]（pt，左上角原点）。 */
+    fun redact(handle: Long, pageIndex: Int, rects: DoubleArray): Long
+
+    /** 压缩文档并返回新句柄；`mode` 为 lossless 或 raster，`dpi`/`quality` 仅栅格化模式使用。 */
+    fun compress(handle: Long, mode: String, dpi: Double, quality: Int): Long
+
+    /**
+     * 数字签名并返回新句柄；`keyBytes` 为 PKCS#8 ECDSA 私钥（PEM 或 DER），`certBytes` 为证书
+     * （PEM 链或 DER），`claimedTime` 为 Unix 秒（<=0 取当前时间）。
+     */
+    fun sign(
+        handle: Long,
+        pageIndex: Int,
+        keyBytes: ByteArray,
+        certBytes: ByteArray,
+        reason: String,
+        location: String,
+        contact: String,
+        claimedTime: Long,
+    ): Long
+
+    /**
+     * 验签：返回每条签名一行，字段用 `\u001f` 分隔（签名域、是否有效 1/0、签名人、签名时间、可信度、详情），
+     * 记录间用 `\u001e` 分隔。`anchorBytes` 为可选信任根证书（PEM 或 DER），`nowUnix` <= 0 取当前时间。
+     */
+    fun verifySignatures(handle: Long, nowUnix: Long, anchorBytes: ByteArray): String
+
     /** 返回一份支持中文的系统字体字节（找不到时为空数组）。 */
     fun systemFontBytes(): ByteArray
 

@@ -191,6 +191,41 @@ class PdfDocument private constructor(val handle: Long) : AutoCloseable {
         NativeBridge.metaWrite(handle, title, authors.joinToString(";"), subject, keywords, creator),
     )
 
+    /** 叠加文字水印并返回新文档；`pages` 为空表示全部页面，默认使用系统 CJK 字体。 */
+    fun watermarked(
+        text: String,
+        pages: List<Int> = emptyList(),
+        size: Double = 48.0,
+        opacity: Double = 0.25,
+        angle: Double = 45.0,
+        hideable: Boolean = true,
+        fontBytes: ByteArray = NativeBridge.systemFontBytes(),
+    ): PdfDocument = PdfDocument(
+        NativeBridge.watermark(handle, pages.toIntArray(), text, size, opacity, angle, hideable, fontBytes),
+    )
+
+    /**
+     * 写入页眉页脚并返回新文档。`slots` 依次为顶部左/中/右、底部左/中/右（可用 `{page}` `{pages}`
+     * `{label}` `{date}` `{file}` 占位符）；`pages` 为空表示全部页面。
+     */
+    fun withHeaderFooter(
+        slots: List<String?>,
+        pages: List<Int> = emptyList(),
+        size: Double = 9.0,
+        date: String = "",
+        file: String = "",
+        fontBytes: ByteArray = NativeBridge.systemFontBytes(),
+    ): PdfDocument {
+        val six = Array<String?>(6) { index -> slots.getOrNull(index)?.takeIf { it.isNotBlank() } }
+        return PdfDocument(
+            NativeBridge.headerFooter(handle, pages.toIntArray(), six, size, date, file, fontBytes),
+        )
+    }
+
+    /** 把纸张统一为 [sizeName]（a3/a4/a5/a6/letter/legal），返回新文档；`pages` 为空表示全部页面。 */
+    fun withPageSize(pages: List<Int> = emptyList(), sizeName: String = "a4"): PdfDocument =
+        PdfDocument(NativeBridge.resizePages(handle, pages.toIntArray(), sizeName))
+
     /** 当前文档完整字节（包含尚未另存的批注修改）。 */
     fun bytes(): ByteArray = NativeBridge.bytes(handle)
 

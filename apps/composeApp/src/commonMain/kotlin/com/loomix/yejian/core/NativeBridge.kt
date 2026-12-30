@@ -105,6 +105,61 @@ expect object NativeBridge {
     /** 返回一份支持中文的系统字体字节（找不到时为空数组）。 */
     fun systemFontBytes(): ByteArray
 
+    /** 指定运行时 OCR 模型目录（空串恢复自动查找）；Android 启动时把随包模型解压到应用目录后调用。 */
+    fun setOcrModelDir(path: String)
+
+    /** 扫描检测：每行 `页索引\t类别\t可见字符数\t不可见字符数\t图像覆盖率`（页索引 0 起始）。 */
+    fun scanReport(handle: Long): String
+
+    /**
+     * 离线 OCR 指定页（空数组表示全部页），返回逐行记录：记录之间以 `\u001e` 分隔、字段以
+     * `\u001f` 分隔，依次为页索引、x0、y0、x1、y1（像素）、置信度、是否低置信度（1/0）、文本。
+     */
+    fun ocrText(handle: Long, pages: IntArray, dpi: Double, language: String, threshold: Double): String
+
+    /** 生成双层可搜索 PDF 并返回新句柄；`pages` 为空表示全部页。 */
+    fun ocrSearchable(
+        handle: Long,
+        pages: IntArray,
+        dpi: Double,
+        language: String,
+        threshold: Double,
+        quality: Int,
+        fontBytes: ByteArray,
+    ): Long
+
+    /** 按校对结果生成双层可搜索 PDF：`edits` 为记录文本（记录间 `\u001e`，字段间 `\u001f`：页索引、行索引、文字）。 */
+    fun ocrSearchableEdits(
+        handle: Long,
+        pages: IntArray,
+        dpi: Double,
+        language: String,
+        threshold: Double,
+        quality: Int,
+        fontBytes: ByteArray,
+        edits: String,
+    ): Long
+
+    /**
+     * 导出指定页为 PNG/JPEG 并写入 `outputDir`，返回每行 `路径\t字节数`。
+     * `pages` 为空表示全部页；单页输出 `{prefix}.{ext}`，多页输出 `{prefix}-{页码}.{ext}`。
+     */
+    fun exportImages(
+        handle: Long,
+        pages: IntArray,
+        format: String,
+        dpi: Double,
+        quality: Int,
+        outputDir: String,
+        prefix: String,
+    ): String
+
+    /** 导出整篇文本：`format` 为 `txt` 或 `html`。 */
+    fun exportText(handle: Long, format: String): String
+
+    /** 把多张图片字节按顺序合成为 PDF 并返回新句柄；`paper` 为 `image` 时按图片自身尺寸。 */
+    fun imagesToPdf(images: Array<ByteArray>, paper: String, marginMm: Double, dpi: Double): Long
+
     fun bytes(handle: Long): ByteArray
     fun save(handle: Long, path: String)
     fun close(handle: Long)

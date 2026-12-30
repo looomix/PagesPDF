@@ -92,6 +92,50 @@ actual object NativeBridge {
         claimedTime: Long,
     ): Long
     private external fun nativeVerifySignatures(handle: Long, nowUnix: Long, anchorBytes: ByteArray): String
+    private external fun nativeSetOcrModelDir(path: String)
+    private external fun nativeScanReport(handle: Long): String
+    private external fun nativeOcrText(
+        handle: Long,
+        pages: IntArray,
+        dpi: Double,
+        language: String,
+        threshold: Double,
+    ): String
+    private external fun nativeOcrSearchable(
+        handle: Long,
+        pages: IntArray,
+        dpi: Double,
+        language: String,
+        threshold: Double,
+        quality: Int,
+        fontBytes: ByteArray,
+    ): Long
+    private external fun nativeOcrSearchableEdits(
+        handle: Long,
+        pages: IntArray,
+        dpi: Double,
+        language: String,
+        threshold: Double,
+        quality: Int,
+        fontBytes: ByteArray,
+        edits: String,
+    ): Long
+    private external fun nativeExportImages(
+        handle: Long,
+        pages: IntArray,
+        format: String,
+        dpi: Double,
+        quality: Int,
+        outputDir: String,
+        prefix: String,
+    ): String
+    private external fun nativeExportText(handle: Long, format: String): String
+    private external fun nativeImagesToPdfBytes(
+        images: Array<ByteArray>,
+        paper: String,
+        marginMm: Double,
+        dpi: Double,
+    ): Long
 
     actual fun abiVersion(): Int {
         ensureLoaded()
@@ -275,6 +319,71 @@ actual object NativeBridge {
     actual fun verifySignatures(handle: Long, nowUnix: Long, anchorBytes: ByteArray): String {
         ensureLoaded()
         return nativeVerifySignatures(handle, nowUnix, anchorBytes)
+    }
+
+    actual fun setOcrModelDir(path: String) {
+        ensureLoaded()
+        nativeSetOcrModelDir(path)
+    }
+
+    actual fun scanReport(handle: Long): String {
+        ensureLoaded()
+        return nativeScanReport(handle)
+    }
+
+    actual fun ocrText(handle: Long, pages: IntArray, dpi: Double, language: String, threshold: Double): String {
+        ensureLoaded()
+        return nativeOcrText(handle, pages, dpi, language, threshold)
+    }
+
+    actual fun ocrSearchable(
+        handle: Long,
+        pages: IntArray,
+        dpi: Double,
+        language: String,
+        threshold: Double,
+        quality: Int,
+        fontBytes: ByteArray,
+    ): Long {
+        ensureLoaded()
+        return nativeOcrSearchable(handle, pages, dpi, language, threshold, quality, fontBytes)
+    }
+
+    actual fun ocrSearchableEdits(
+        handle: Long,
+        pages: IntArray,
+        dpi: Double,
+        language: String,
+        threshold: Double,
+        quality: Int,
+        fontBytes: ByteArray,
+        edits: String,
+    ): Long {
+        ensureLoaded()
+        return nativeOcrSearchableEdits(handle, pages, dpi, language, threshold, quality, fontBytes, edits)
+    }
+
+    actual fun exportImages(
+        handle: Long,
+        pages: IntArray,
+        format: String,
+        dpi: Double,
+        quality: Int,
+        outputDir: String,
+        prefix: String,
+    ): String {
+        ensureLoaded()
+        return nativeExportImages(handle, pages, format, dpi, quality, outputDir, prefix)
+    }
+
+    actual fun exportText(handle: Long, format: String): String {
+        ensureLoaded()
+        return nativeExportText(handle, format)
+    }
+
+    actual fun imagesToPdf(images: Array<ByteArray>, paper: String, marginMm: Double, dpi: Double): Long {
+        ensureLoaded()
+        return nativeImagesToPdfBytes(images, paper, marginMm, dpi)
     }
 
     private val cachedFont: ByteArray by lazy { loadSystemFont() }

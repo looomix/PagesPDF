@@ -1,0 +1,17 @@
+[package]
+name = "pagelens-security"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "页见 PageLens 文档安全（打开密码/权限密码/权限位；后续密文涂黑与签名验签）"
+
+[dependencies]
+getrandom = { workspace = true }
+laminapdf = { workspace = true }
+pagelens-core = { path = "../pagelens-core" }
+
+[lints]
+workspace = true

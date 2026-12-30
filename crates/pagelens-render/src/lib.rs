@@ -34,15 +34,33 @@ pub fn page_count(bytes: &[u8]) -> Result<usize> {
     Ok(pdf.pages().len())
 }
 
-/// 渲染从 0 开始的 `page_index` 页为 PNG。
-///
-/// `scale` 为缩放倍率，1.0 对应 72 DPI；必须在 [`MIN_SCALE`]–[`MAX_SCALE`] 之间。
-pub fn render_page_png(bytes: &[u8], page_index: usize, scale: f32) -> Result<RenderedPage> {
+/// 单页原始像素渲染结果（RGBA 每像素 4 字节，按行排列，背景已铺白）。
+#[derive(Debug, Clone)]
+pub struct RenderedRgba {
+    /// 像素宽度。
+    pub width: u32,
+    /// 像素高度。
+    pub height: u32,
+    /// RGBA 像素数据，长度恒为 `width * height * 4`。
+    pub rgba: Vec<u8>,
+    /// 文档总页数。
+    pub page_count: usize,
+}
+
+fn validate_scale(scale: f32) -> Result<()> {
     if !scale.is_finite() || !(MIN_SCALE..=MAX_SCALE).contains(&scale) {
         return Err(PageLensError::invalid(format!(
             "缩放倍率必须在 {MIN_SCALE}–{MAX_SCALE} 之间，收到：{scale}"
         )));
     }
+    Ok(())
+}
+
+/// 渲染从 0 开始的 `page_index` 页为 PNG。
+///
+/// `scale` 为缩放倍率，1.0 对应 72 DPI；必须在 [`MIN_SCALE`]–[`MAX_SCALE`] 之间。
+pub fn render_page_png(bytes: &[u8], page_index: usize, scale: f32) -> Result<RenderedPage> {
+    validate_scale(scale)?;
 
     let pdf = parse_pdf(bytes)?;
     let pages = pdf.pages();
@@ -76,6 +94,51 @@ pub fn render_page_png(bytes: &[u8], page_index: usize, scale: f32) -> Result<Re
         .map_err(|error| PageLensError::operation(format!("PNG 编码失败：{error}")))?;
 
     Ok(RenderedPage { png, page_count })
+}
+
+/// 渲染从 0 开始的 `page_index` 页为原始 RGBA 像素（供密文涂黑、强压缩等内核复用）。
+///
+/// `scale` 为缩放倍率，1.0 对应 72 DPI；必须在 [`MIN_SCALE`]–[`MAX_SCALE`] 之间。
+pub fn render_page_rgba(bytes: &[u8], page_index: usize, scale: f32) -> Result<RenderedRgba> {
+    validate_scale(scale)?;
+
+    let pdf = parse_pdf(bytes)?;
+    let pages = pdf.pages();
+    let page_count = pages.len();
+    if page_index >= page_count {
+        return Err(PageLensError::invalid(format!(
+            "页码超出范围：请求第 {} 页，文档共 {page_count} 页",
+            page_index + 1
+        )));
+    }
+
+    let page = &pages[page_index];
+    let cache = RenderCache::new();
+    let interpreter_settings = InterpreterSettings::default();
+    let render_settings = RenderSettings::default();
+    let pixmap_settings = PixmapSettings {
+        x_scale: scale,
+        y_scale: scale,
+        bg_color: WHITE,
+    };
+
+    let pixmap = render(
+        page,
+        &cache,
+        &interpreter_settings,
+        &render_settings,
+        &pixmap_settings,
+    );
+    let width = u32::from(pixmap.width());
+    let height = u32::from(pixmap.height());
+    let rgba = pixmap.data_as_u8_slice().to_vec();
+
+    Ok(RenderedRgba {
+        width,
+        height,
+        rgba,
+        page_count,
+    })
 }
 
 #[cfg(test)]

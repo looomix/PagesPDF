@@ -1,0 +1,17 @@
+[package]
+name = "pagelens-redact"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "页见 PageLens 密文涂黑真应用（M2）：栅格化目标页并在像素上永久涂黑，使被涂内容不可提取"
+
+[dependencies]
+laminapdf = { workspace = true }
+pagelens-core = { path = "../pagelens-core" }
+pagelens-render = { path = "../pagelens-render" }
+
+[lints]
+workspace = true

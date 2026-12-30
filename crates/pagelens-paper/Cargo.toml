@@ -1,0 +1,16 @@
+[package]
+name = "pagelens-paper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "页见 PageLens 页面尺寸统一（M2）：把指定页或全部页缩放到统一纸张尺寸"
+
+[dependencies]
+laminapdf = { workspace = true }
+pagelens-core = { path = "../pagelens-core" }
+
+[lints]
+workspace = true

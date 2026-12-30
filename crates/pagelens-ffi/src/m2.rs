@@ -186,6 +186,14 @@ pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeResizePage
     }
 }
 
+/// 当前 UTC 时间（Unix 秒）；仅用于签名时间等展示性默认值。
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 /// 读取 JNI 双精度数组（可为空）。
 fn collect_double_array(env: &mut JNIEnv<'_>, array: &JDoubleArray<'_>) -> Result<Vec<f64>> {
     if array.is_null() {
@@ -341,7 +349,7 @@ pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeCompress<'
 /// `NativeBridge.nativeSign(handle, pageIndex, keyBytes, certBytes, reason, location, contact, claimedTime): Long`
 ///
 /// 在 `pageIndex` 页新建不可见签名域并签名；`keyBytes` 为 PKCS#8 ECDSA 私钥（PEM 或 DER），
-/// `certBytes` 为签名者证书（PEM 链或 DER），`claimedTime` 为 Unix 秒。
+/// `certBytes` 为签名者证书（PEM 链或 DER），`claimedTime` 为 Unix 秒（<=0 时取当前时间）。
 #[allow(clippy::too_many_arguments)]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeSign<'local>(
@@ -387,6 +395,11 @@ pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeSign<'loca
         let cert_raw = raw_bytes(&mut env, &cert_bytes)?;
         let key_der = decode_private_key(&key_raw)?;
         let certs_der = decode_certificates(&cert_raw)?;
+        let claimed_time = if claimed_time > 0 {
+            claimed_time
+        } else {
+            unix_now()
+        };
         let bytes = session_bytes(handle)?;
         let updated = sign_document(
             &bytes,
@@ -415,7 +428,7 @@ pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeSign<'loca
 ///
 /// 返回文档中每条签名的摘要：记录之间用 `\u{1e}` 分隔，字段之间用 `\u{1f}` 分隔，
 /// 字段依次为 签名域名称、是否有效（`1`/`0`）、签名人、签名时间、可信度、详情。
-/// 未签名文档返回空字符串。
+/// `nowUnix` <= 0 时取当前时间；未签名文档返回空字符串。
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeVerifySignatures<'local>(
     mut env: JNIEnv<'local>,
@@ -427,6 +440,7 @@ pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeVerifySign
     let result = (|| -> Result<String> {
         let anchors_raw = raw_bytes(&mut env, &anchor_bytes)?;
         let anchors = decode_certificates(&anchors_raw)?;
+        let now_unix = if now_unix > 0 { now_unix } else { unix_now() };
         let bytes = session_bytes(handle)?;
         let reports = verify_signatures(&bytes, now_unix, &anchors)?;
         let text = reports

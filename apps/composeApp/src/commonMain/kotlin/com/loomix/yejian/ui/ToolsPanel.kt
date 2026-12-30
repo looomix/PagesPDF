@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import com.loomix.yejian.core.DocumentMeta
 import com.loomix.yejian.core.EncryptPolicy
 import com.loomix.yejian.core.PdfDocument
+import com.loomix.yejian.rememberDocumentPicker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -86,6 +87,41 @@ fun DocumentToolsPanel(
     var headerSlots by remember(document) { mutableStateOf(List(6) { "" }) }
     var folioSize by remember(document) { mutableStateOf("9") }
 
+    // 密文涂黑表单（pt，左上角原点）
+    var redactX by remember(document) { mutableStateOf("72") }
+    var redactY by remember(document) { mutableStateOf("72") }
+    var redactW by remember(document) { mutableStateOf("300") }
+    var redactH by remember(document) { mutableStateOf("24") }
+
+    // 压缩表单
+    var compressDpi by remember(document) { mutableStateOf("150") }
+    var compressQuality by remember(document) { mutableStateOf("75") }
+
+    // 数字签名与验签表单
+    var keyName by remember(document) { mutableStateOf("") }
+    var keyBytes by remember(document) { mutableStateOf<ByteArray?>(null) }
+    var certName by remember(document) { mutableStateOf("") }
+    var certBytes by remember(document) { mutableStateOf<ByteArray?>(null) }
+    var signReason by remember(document) { mutableStateOf("") }
+    var signLocation by remember(document) { mutableStateOf("") }
+    var signContact by remember(document) { mutableStateOf("") }
+    var anchorName by remember(document) { mutableStateOf("") }
+    var anchorBytes by remember(document) { mutableStateOf<ByteArray?>(null) }
+    var verifyReport by remember(document) { mutableStateOf<String?>(null) }
+
+    val pickKey = rememberDocumentPicker { picked ->
+        keyName = picked.displayName
+        keyBytes = picked.bytes
+    }
+    val pickCert = rememberDocumentPicker { picked ->
+        certName = picked.displayName
+        certBytes = picked.bytes
+    }
+    val pickAnchor = rememberDocumentPicker { picked ->
+        anchorName = picked.displayName
+        anchorBytes = picked.bytes
+    }
+
     LaunchedEffect(document) {
         if (!metaLoaded) {
             val result = runCatching { withContext(Dispatchers.Default) { document.metadata() } }
@@ -103,14 +139,23 @@ fun DocumentToolsPanel(
         }
     }
 
-    fun run(label: String, operation: () -> PdfDocument) {
+    fun run(label: String, showSize: Boolean = false, operation: () -> PdfDocument) {
         if (busy) return
         busy = true
         status = "正在$label…"
         scope.launch {
-            val result = runCatching { withContext(Dispatchers.Default) { operation() } }
-            result.onSuccess { updated ->
-                status = "$label 完成，可点「另存为」保存"
+            val result = runCatching {
+                withContext(Dispatchers.Default) {
+                    val updated = operation()
+                    if (showSize) updated to updated.bytes().size else updated to -1
+                }
+            }
+            result.onSuccess { (updated, size) ->
+                status = if (size >= 0) {
+                    "$label 完成（${size / 1024} KB），可点「另存为」保存"
+                } else {
+                    "$label 完成，可点「另存为」保存"
+                }
                 onReplaced(updated)
             }.onFailure { failure ->
                 if (failure is CancellationException) throw failure
@@ -288,6 +333,47 @@ fun DocumentToolsPanel(
         }
 
         Spacer(Modifier.height(14.dp))
+        SectionLabel("密文涂黑（本页）")
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            CompactField("X (pt)", redactX, Modifier.weight(1f)) { redactX = it }
+            CompactField("Y (pt)", redactY, Modifier.weight(1f)) { redactY = it }
+            CompactField("宽", redactW, Modifier.weight(1f)) { redactW = it }
+            CompactField("高", redactH, Modifier.weight(1f)) { redactH = it }
+        }
+        Spacer(Modifier.height(6.dp))
+        val redactNumbers = listOf(redactX, redactY, redactW, redactH).map { it.trim().toFloatOrNull() }
+        val redactValid = redactNumbers.all { it != null && it.isFinite() } &&
+            (redactNumbers[2] ?: 0f) > 0f && (redactNumbers[3] ?: 0f) > 0f
+        ToolChip("永久涂黑本页该区域", enabled = !busy && redactValid) {
+            val (rx, ry, rw, rh) = redactNumbers.map { it ?: 0f }
+            run("密文涂黑") { document.redacted(currentPage, rx, ry, rw, rh) }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "涂黑后本页转为高分辨率图像，被涂内容无法复制或搜索；坐标原点在页面左上角。",
+            fontSize = 10.sp,
+            color = InkSoft,
+        )
+
+        Spacer(Modifier.height(14.dp))
+        SectionLabel("文档压缩")
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            CompactField("DPI", compressDpi, Modifier.weight(1f)) { compressDpi = it }
+            CompactField("JPEG 质量", compressQuality, Modifier.weight(1f)) { compressQuality = it }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ToolChip("无损压缩", enabled = !busy) {
+                run("无损压缩", showSize = true) { document.compressed("lossless") }
+            }
+            ToolChip("栅格压缩（丢文字层）", enabled = !busy) {
+                val dpi = (compressDpi.toDoubleOrNull() ?: 150.0).coerceIn(72.0, 300.0)
+                val quality = (compressQuality.toIntOrNull() ?: 75).coerceIn(30, 95)
+                run("栅格压缩", showSize = true) { document.compressed("raster", dpi, quality) }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
         SectionLabel("文档加密")
         OutlinedTextField(
             value = userPassword,
@@ -371,6 +457,92 @@ fun DocumentToolsPanel(
                     }
                 }
             }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SectionLabel("数字签名")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToolChip("选择私钥（PKCS#8 PEM/DER）", enabled = !busy) { pickKey() }
+            ToolChip("选择证书（PEM/DER）", enabled = !busy) { pickCert() }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "私钥：${keyName.ifBlank { "未选择" }}；证书：${certName.ifBlank { "未选择" }}",
+            fontSize = 10.sp,
+            color = InkSoft,
+        )
+        Spacer(Modifier.height(6.dp))
+        CompactField("签名原因（可选）", signReason, Modifier.fillMaxWidth()) { signReason = it }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            CompactField("地点（可选）", signLocation, Modifier.weight(1f)) { signLocation = it }
+            CompactField("联系方式（可选）", signContact, Modifier.weight(1f)) { signContact = it }
+        }
+        Spacer(Modifier.height(8.dp))
+        ToolChip("签名文档", enabled = !busy && keyBytes != null && certBytes != null) {
+            val key = keyBytes
+            val cert = certBytes
+            if (key != null && cert != null) {
+                run("数字签名") {
+                    document.signed(
+                        pageIndex = currentPage,
+                        keyBytes = key,
+                        certBytes = cert,
+                        reason = signReason.trim(),
+                        location = signLocation.trim(),
+                        contact = signContact.trim(),
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SectionLabel("签名验证")
+        ToolChip("选择信任根证书（可选）", enabled = !busy) { pickAnchor() }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "信任根证书：${anchorName.ifBlank { "未指定（仅校验签名与完整性）" }}",
+            fontSize = 10.sp,
+            color = InkSoft,
+        )
+        Spacer(Modifier.height(8.dp))
+        ToolChip("验证全部签名", enabled = !busy) {
+            if (busy) return@ToolChip
+            busy = true
+            verifyReport = null
+            status = "正在验证签名…"
+            scope.launch {
+                val result = runCatching {
+                    withContext(Dispatchers.Default) {
+                        document.signatures(nowUnix = 0L, anchorBytes = anchorBytes ?: ByteArray(0))
+                    }
+                }
+                result.onSuccess { reports ->
+                    verifyReport = if (reports.isEmpty()) {
+                        "未发现数字签名"
+                    } else {
+                        reports.joinToString("\n") { report ->
+                            val verdict = if (report.valid) "有效" else "无效"
+                            buildString {
+                                append("${report.fieldName}：$verdict")
+                                if (report.signer.isNotBlank()) append("；签名人 ${report.signer}")
+                                if (report.signedAt.isNotBlank()) append("；时间 ${report.signedAt}")
+                                append("\n  ${report.trust}")
+                                if (report.detail.isNotBlank()) append("\n  ${report.detail}")
+                            }
+                        }
+                    }
+                    status = "验证完成"
+                }.onFailure { failure ->
+                    if (failure is CancellationException) throw failure
+                    status = "验证失败：${failure.message ?: failure}"
+                }
+                busy = false
+            }
+        }
+        verifyReport?.let { report ->
+            Spacer(Modifier.height(6.dp))
+            Text(report, fontSize = 11.sp, color = Ink)
         }
 
         Spacer(Modifier.height(12.dp))

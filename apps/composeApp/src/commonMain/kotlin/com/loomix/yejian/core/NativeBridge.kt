@@ -36,6 +36,19 @@ expect object NativeBridge {
      * rotate 时 value 为角度。
      */
     fun organise(handle: Long, op: String, pages: IntArray, value: Int, count: Int, text: String): Long
+    /** 加密并返回新句柄；`permissionsMask` 位：1 打印、2 高清打印、4 复制、8 填表、16 批注、32 装配。 */
+    fun encrypt(handle: Long, userPassword: String, ownerPassword: String, permissionsMask: Int): Long
+    /** 返回 `字段\t值` 逐行文本（title/authors/subject/keywords/creator/producer）。 */
+    fun metaRead(handle: Long): String
+    /** 写入文档属性并返回新句柄；`authors` 以 `;` 分隔多个作者。 */
+    fun metaWrite(
+        handle: Long,
+        title: String,
+        authors: String,
+        subject: String,
+        keywords: String,
+        creator: String,
+    ): Long
     fun bytes(handle: Long): ByteArray
     fun save(handle: Long, path: String)
     fun close(handle: Long)

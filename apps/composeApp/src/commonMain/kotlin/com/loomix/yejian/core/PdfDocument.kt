@@ -20,6 +20,40 @@ data class AnnotationItem(
     val contents: String,
 )
 
+/** 文档属性（元数据）。 */
+data class DocumentMeta(
+    val title: String = "",
+    val authors: List<String> = emptyList(),
+    val subject: String = "",
+    val keywords: String = "",
+    val creator: String = "",
+    val producer: String = "",
+)
+
+/** 加密权限策略；仅对不知道所有者密码的读者生效。 */
+data class EncryptPolicy(
+    val allowPrint: Boolean = true,
+    val highResolutionPrint: Boolean = true,
+    val allowCopy: Boolean = true,
+    val allowFillForms: Boolean = true,
+    val allowComment: Boolean = true,
+    val allowAssemble: Boolean = true,
+) {
+    /** 打包为原生层权限位掩码。 */
+    fun toMask(): Int {
+        var mask = 0
+        if (allowPrint) {
+            mask = mask or 1
+            if (highResolutionPrint) mask = mask or 2
+        }
+        if (allowCopy) mask = mask or 4
+        if (allowFillForms) mask = mask or 8
+        if (allowComment) mask = mask or 16
+        if (allowAssemble) mask = mask or 32
+        return mask
+    }
+}
+
 /** 一次已打开的 PDF 文档会话；使用完毕后调用 [close] 释放原生句柄。 */
 class PdfDocument private constructor(val handle: Long) : AutoCloseable {
     val pageCount: Int
@@ -119,6 +153,43 @@ class PdfDocument private constructor(val handle: Long) : AutoCloseable {
     /** 生成安全分享副本（清理元数据、批注、附件、脚本与隐藏内容），返回新文档。 */
     fun sanitised(): PdfDocument =
         PdfDocument(NativeBridge.organise(handle, "sanitise", IntArray(0), 0, 0, ""))
+
+    /** 设置打开密码与权限密码，返回新文档；原文档保持不变。空密码表示不校验对应口令。 */
+    fun encrypted(
+        userPassword: String,
+        ownerPassword: String,
+        policy: EncryptPolicy = EncryptPolicy(),
+    ): PdfDocument = PdfDocument(
+        NativeBridge.encrypt(handle, userPassword, ownerPassword, policy.toMask()),
+    )
+
+    /** 读取文档属性。 */
+    fun metadata(): DocumentMeta {
+        val values = mutableMapOf<String, String>()
+        NativeBridge.metaRead(handle).lineSequence().forEach { line ->
+            val separator = line.indexOf('\t')
+            if (separator > 0) values[line.substring(0, separator)] = line.substring(separator + 1)
+        }
+        return DocumentMeta(
+            title = values["title"].orEmpty(),
+            authors = values["authors"].orEmpty().split(';').map { it.trim() }.filter { it.isNotEmpty() },
+            subject = values["subject"].orEmpty(),
+            keywords = values["keywords"].orEmpty(),
+            creator = values["creator"].orEmpty(),
+            producer = values["producer"].orEmpty(),
+        )
+    }
+
+    /** 写入文档属性并返回新文档；原文档保持不变。 */
+    fun withMetadata(
+        title: String,
+        authors: List<String>,
+        subject: String,
+        keywords: String,
+        creator: String,
+    ): PdfDocument = PdfDocument(
+        NativeBridge.metaWrite(handle, title, authors.joinToString(";"), subject, keywords, creator),
+    )
 
     /** 当前文档完整字节（包含尚未另存的批注修改）。 */
     fun bytes(): ByteArray = NativeBridge.bytes(handle)

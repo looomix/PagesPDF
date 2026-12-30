@@ -51,6 +51,21 @@ actual object NativeBridge {
     private external fun nativeBytes(handle: Long): ByteArray
     private external fun nativeSave(handle: Long, path: String)
     private external fun nativeClose(handle: Long)
+    private external fun nativeEncrypt(
+        handle: Long,
+        userPassword: String,
+        ownerPassword: String,
+        permissionsMask: Int,
+    ): Long
+    private external fun nativeMetaRead(handle: Long): String
+    private external fun nativeMetaWrite(
+        handle: Long,
+        title: String,
+        authors: String,
+        subject: String,
+        keywords: String,
+        creator: String,
+    ): Long
 
     actual fun abiVersion(): Int {
         ensureLoaded()
@@ -146,6 +161,33 @@ actual object NativeBridge {
     actual fun save(handle: Long, path: String) {
         ensureLoaded()
         nativeSave(handle, path)
+    }
+
+    actual fun encrypt(
+        handle: Long,
+        userPassword: String,
+        ownerPassword: String,
+        permissionsMask: Int,
+    ): Long {
+        ensureLoaded()
+        return nativeEncrypt(handle, userPassword, ownerPassword, permissionsMask)
+    }
+
+    actual fun metaRead(handle: Long): String {
+        ensureLoaded()
+        return nativeMetaRead(handle)
+    }
+
+    actual fun metaWrite(
+        handle: Long,
+        title: String,
+        authors: String,
+        subject: String,
+        keywords: String,
+        creator: String,
+    ): Long {
+        ensureLoaded()
+        return nativeMetaWrite(handle, title, authors, subject, keywords, creator)
     }
 
     actual fun close(handle: Long) {

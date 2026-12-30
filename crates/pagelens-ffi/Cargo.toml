@@ -19,6 +19,8 @@ pagelens-core = { path = "../pagelens-core" }
 pagelens-render = { path = "../pagelens-render" }
 pagelens-text = { path = "../pagelens-text" }
 pagelens-tools = { path = "../pagelens-tools" }
+pagelens-security = { path = "../pagelens-security" }
+pagelens-meta = { path = "../pagelens-meta" }
 
 [lints]
 workspace = true

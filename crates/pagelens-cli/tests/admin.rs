@@ -46,7 +46,10 @@ fn write_fixture(dir: &Path) -> PathBuf {
 }
 
 fn run(args: &[&str]) -> Output {
-    Command::new(bin()).args(args).output().expect("run pagelens-admin")
+    Command::new(bin())
+        .args(args)
+        .output()
+        .expect("run pagelens-admin")
 }
 
 fn stdout(output: &Output) -> String {
@@ -62,9 +65,18 @@ fn encrypt_requires_a_password() {
     let dir = temp_dir("nopass");
     let pdf = write_fixture(&dir);
     let out = dir.join("locked.pdf");
-    let output = run(&["encrypt", pdf.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    let output = run(&[
+        "encrypt",
+        pdf.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
     assert!(!output.status.success());
-    assert!(stderr(&output).contains("不能同时为空"), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("不能同时为空"),
+        "{}",
+        stderr(&output)
+    );
     assert!(!out.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -101,7 +113,11 @@ fn meta_show_and_set_roundtrip() {
 
     let initial = run(&["meta", "show", input]);
     assert!(initial.status.success(), "{}", stderr(&initial));
-    assert!(stdout(&initial).contains("标题：（未填写）"), "{}", stdout(&initial));
+    assert!(
+        stdout(&initial).contains("标题：（未填写）"),
+        "{}",
+        stdout(&initial)
+    );
 
     let out = dir.join("meta.pdf");
     let output = run(&[

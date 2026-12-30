@@ -32,6 +32,8 @@ use pagelens_tools::{
     sanitise,
 };
 
+mod m2;
+
 static VERSION_C: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
 
 /// 句柄到文档字节的会话表。句柄单调递增，不复用，避免关闭后的旧句柄命中新文档。

@@ -1,0 +1,18 @@
+[package]
+name = "pagelens-optimize"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "页见 PageLens 文档压缩（M2）：无损结构压缩与栅格化重压两种模式"
+
+[dependencies]
+jpeg-encoder = "0.6"
+laminapdf = { workspace = true }
+pagelens-core = { path = "../pagelens-core" }
+pagelens-render = { path = "../pagelens-render" }
+
+[lints]
+workspace = true

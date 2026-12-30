@@ -33,6 +33,7 @@ use pagelens_tools::{
 };
 
 mod m2;
+mod m3;
 
 static VERSION_C: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
 
@@ -851,17 +852,16 @@ pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeMetaWrite<
     keywords: JString<'local>,
     creator: JString<'local>,
 ) -> jlong {
-    let mut read_all =
-        || -> std::result::Result<(String, String, String, String, String), String> {
-            Ok((
-                java_string(&mut env, &title)?,
-                java_string(&mut env, &authors)?,
-                java_string(&mut env, &subject)?,
-                java_string(&mut env, &keywords)?,
-                java_string(&mut env, &creator)?,
-            ))
-        };
-    let (title, authors, subject, keywords, creator) = match read_all() {
+    let read_all = |env: &mut JNIEnv<'local>| -> std::result::Result<(String, String, String, String, String), String> {
+        Ok((
+            java_string(env, &title)?,
+            java_string(env, &authors)?,
+            java_string(env, &subject)?,
+            java_string(env, &keywords)?,
+            java_string(env, &creator)?,
+        ))
+    };
+    let (title, authors, subject, keywords, creator) = match read_all(&mut env) {
         Ok(values) => values,
         Err(error) => {
             throw_runtime(&mut env, error);

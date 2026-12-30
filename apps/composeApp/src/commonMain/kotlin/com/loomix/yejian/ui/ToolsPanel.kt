@@ -33,10 +33,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.loomix.yejian.PickedDocument
 import com.loomix.yejian.core.DocumentMeta
 import com.loomix.yejian.core.EncryptPolicy
+import com.loomix.yejian.core.OcrCorrection
+import com.loomix.yejian.core.OcrTextLine
 import com.loomix.yejian.core.PdfDocument
+import com.loomix.yejian.rememberDefaultExportDirectory
 import com.loomix.yejian.rememberDocumentPicker
+import com.loomix.yejian.rememberImagePicker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -51,7 +56,9 @@ fun DocumentToolsPanel(
     document: PdfDocument,
     pageCount: Int,
     currentPage: Int,
+    documentName: String,
     onReplaced: (PdfDocument) -> Unit,
+    onSave: (String, ByteArray) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
@@ -108,6 +115,54 @@ fun DocumentToolsPanel(
     var anchorName by remember(document) { mutableStateOf("") }
     var anchorBytes by remember(document) { mutableStateOf<ByteArray?>(null) }
     var verifyReport by remember(document) { mutableStateOf<String?>(null) }
+
+    // 导出与转换
+    val defaultExportDir = rememberDefaultExportDirectory()
+    var exportFormat by remember(document) { mutableStateOf("jpeg") }
+    var exportDpi by remember(document) { mutableStateOf("150") }
+    var exportQuality by remember(document) { mutableStateOf("88") }
+    var exportAllPages by remember(document) { mutableStateOf(true) }
+    var exportDir by remember(document, defaultExportDir) { mutableStateOf(defaultExportDir) }
+    var exportPrefix by remember(document, documentName) {
+        mutableStateOf(documentName.substringBeforeLast('.').ifBlank { "page" })
+    }
+    var exportResult by remember(document) { mutableStateOf<String?>(null) }
+    var textExporting by remember(document) { mutableStateOf(false) }
+
+    // 图片转 PDF
+    var imageItems by remember(document) { mutableStateOf<List<PickedDocument>>(emptyList()) }
+    var imagePaper by remember(document) { mutableStateOf("a4") }
+    var imageMargin by remember(document) { mutableStateOf("0") }
+    val pickImages = rememberImagePicker { picked -> imageItems = imageItems + picked }
+
+    // OCR 与扫描件
+    var scanSummary by remember(document) { mutableStateOf<String?>(null) }
+    var ocrLanguage by remember(document) { mutableStateOf("zh-cn") }
+    var ocrDpi by remember(document) { mutableStateOf("300") }
+    var ocrThreshold by remember(document) { mutableStateOf("0.6") }
+    var ocrAllPages by remember(document) { mutableStateOf(true) }
+    var ocrLines by remember(document) { mutableStateOf<List<OcrTextLine>?>(null) }
+    var ocrEdits by remember(document) { mutableStateOf<Map<Pair<Int, Int>, String>>(emptyMap()) }
+    var ocrStatus by remember(document) { mutableStateOf<String?>(null) }
+    var ocrBusy by remember(document) { mutableStateOf(false) }
+
+    LaunchedEffect(document) {
+        val result = runCatching {
+            withContext(Dispatchers.Default) { document.scanReport() }
+        }
+        result.onSuccess { report ->
+            val scanned = report.needsOcrPages.size
+            val layered = report.ocrLayerPages.size
+            scanSummary = when {
+                report.pages.isEmpty() -> "未能读取页面信息"
+                scanned > 0 -> "检测到 $scanned 页扫描件（无文字层），建议做 OCR；$layered 页已有文字层"
+                layered > 0 -> "$layered 页已有 OCR 文字层，共 ${report.pages.size} 页"
+                else -> "共 ${report.pages.size} 页，均含可用文字层"
+            }
+        }.onFailure { failure ->
+            scanSummary = "扫描检测失败：${failure.message ?: failure}"
+        }
+    }
 
     val pickKey = rememberDocumentPicker { picked ->
         keyName = picked.displayName
@@ -543,6 +598,256 @@ fun DocumentToolsPanel(
         verifyReport?.let { report ->
             Spacer(Modifier.height(6.dp))
             Text(report, fontSize = 11.sp, color = Ink)
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SectionLabel("扫描件检测与 OCR 校对")
+        Text(
+            text = scanSummary ?: "正在检测扫描页…",
+            fontSize = 11.sp,
+            color = InkSoft,
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToggleChip("简体中文", ocrLanguage == "zh-cn") { ocrLanguage = "zh-cn" }
+            ToggleChip("繁体中文", ocrLanguage == "zh-tw") { ocrLanguage = "zh-tw" }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            CompactField("OCR DPI", ocrDpi, Modifier.weight(1f)) { ocrDpi = it }
+            CompactField("低置信阈值 (0-1)", ocrThreshold, Modifier.weight(1f)) { ocrThreshold = it }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToggleChip("全部页面", ocrAllPages) { ocrAllPages = true }
+            ToggleChip("仅当前页", !ocrAllPages) { ocrAllPages = false }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToolChip("识别文字", enabled = !ocrBusy && !busy) {
+                if (ocrBusy) return@ToolChip
+                ocrBusy = true
+                ocrStatus = "正在识别文字（首次加载模型可能需要几秒）…"
+                ocrLines = null
+                ocrEdits = emptyMap()
+                val dpi = (ocrDpi.toDoubleOrNull() ?: 300.0).coerceIn(72.0, 600.0)
+                val threshold = (ocrThreshold.toDoubleOrNull() ?: 0.6).coerceIn(0.0, 1.0)
+                val pages = if (ocrAllPages) emptyList() else listOf(currentPage)
+                scope.launch {
+                    val result = runCatching {
+                        withContext(Dispatchers.Default) {
+                            document.ocrText(pages, dpi, ocrLanguage, threshold)
+                        }
+                    }
+                    result.onSuccess { lines ->
+                        ocrLines = lines
+                        val low = lines.count { it.lowConfidence }
+                        ocrStatus = "识别到 ${lines.size} 行" + if (low > 0) "，其中 $low 行低置信度需校对" else ""
+                    }.onFailure { failure ->
+                        if (failure is CancellationException) throw failure
+                        ocrStatus = "识别失败：${failure.message ?: failure}"
+                    }
+                    ocrBusy = false
+                }
+            }
+            ToolChip("生成可搜索 PDF", enabled = !ocrBusy && !busy) {
+                if (ocrStatus?.startsWith("识别失败") == true) return@ToolChip
+                val dpi = (ocrDpi.toDoubleOrNull() ?: 300.0).coerceIn(72.0, 600.0)
+                val threshold = (ocrThreshold.toDoubleOrNull() ?: 0.6).coerceIn(0.0, 1.0)
+                val pages = if (ocrAllPages) emptyList() else listOf(currentPage)
+                val lines = ocrLines
+                val corrections = if (lines == null) {
+                    emptyList()
+                } else {
+                    val counters = mutableMapOf<Int, Int>()
+                    lines.map { line ->
+                        val index = counters.getOrPut(line.pageIndex) { 0 }
+                        counters[line.pageIndex] = index + 1
+                        OcrCorrection(
+                            pageIndex = line.pageIndex,
+                            lineIndex = index,
+                            text = ocrEdits[line.pageIndex to index] ?: line.text,
+                        )
+                    }
+                }
+                run("生成可搜索 PDF") {
+                    document.withOcrLayer(
+                        pages = pages,
+                        dpi = dpi,
+                        language = ocrLanguage,
+                        threshold = threshold,
+                        corrections = corrections,
+                    )
+                }
+            }
+        }
+        ocrStatus?.let { message ->
+            Spacer(Modifier.height(4.dp))
+            Text(message, fontSize = 10.sp, color = InkSoft)
+        }
+        ocrLines?.let { lines ->
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "识别结果（绿色高置信 / 橙色中 / 红色低；可直接修改文字后点「生成可搜索 PDF」写回文字层）",
+                fontSize = 10.sp,
+                color = InkSoft,
+            )
+            Spacer(Modifier.height(4.dp))
+            val counters = mutableMapOf<Int, Int>()
+            lines.forEach { line ->
+                val lineIndex = counters.getOrPut(line.pageIndex) { 0 }
+                counters[line.pageIndex] = lineIndex + 1
+                val percent = (line.confidence * 100).toInt().coerceIn(0, 100)
+                val tone = when {
+                    line.confidence >= 0.85f -> Color(0xFF2E7D32)
+                    line.confidence >= 0.6f -> Color(0xFFE65100)
+                    else -> Seal
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "P${line.pageIndex + 1}·${percent}%",
+                        fontSize = 9.sp,
+                        color = tone,
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
+                    OutlinedTextField(
+                        value = ocrEdits[line.pageIndex to lineIndex] ?: line.text,
+                        onValueChange = { value ->
+                            ocrEdits = ocrEdits + (line.pageIndex to lineIndex to value)
+                        },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 11.sp),
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SectionLabel("导出图片")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToggleChip("JPEG", exportFormat == "jpeg") { exportFormat = "jpeg" }
+            ToggleChip("PNG", exportFormat == "png") { exportFormat = "png" }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            CompactField("DPI (72-600)", exportDpi, Modifier.weight(1f)) { exportDpi = it }
+            CompactField("JPEG 质量 (1-100)", exportQuality, Modifier.weight(1f)) { exportQuality = it }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToggleChip("全部页面", exportAllPages) { exportAllPages = true }
+            ToggleChip("仅当前页", !exportAllPages) { exportAllPages = false }
+        }
+        Spacer(Modifier.height(6.dp))
+        CompactField("输出目录", exportDir, Modifier.fillMaxWidth()) { exportDir = it }
+        Spacer(Modifier.height(6.dp))
+        CompactField("文件名前缀", exportPrefix, Modifier.fillMaxWidth()) { exportPrefix = it }
+        Spacer(Modifier.height(8.dp))
+        ToolChip("导出图片", enabled = !busy && exportDir.isNotBlank()) {
+            if (busy) return@ToolChip
+            busy = true
+            exportResult = null
+            status = "正在导出图片…"
+            val dpi = (exportDpi.toDoubleOrNull() ?: 150.0).coerceIn(72.0, 600.0)
+            val quality = (exportQuality.toIntOrNull() ?: 88).coerceIn(1, 100)
+            val pages = if (exportAllPages) emptyList() else listOf(currentPage)
+            val dir = exportDir.trim()
+            val prefix = exportPrefix.trim().ifBlank { "page" }
+            scope.launch {
+                val result = runCatching {
+                    withContext(Dispatchers.Default) {
+                        document.exportImages(pages, exportFormat, dpi, quality, dir, prefix)
+                    }
+                }
+                result.onSuccess { files ->
+                    val total = files.sumOf { it.sizeBytes } / 1024
+                    exportResult = "已导出 ${files.size} 张图片（共 $total KB）到 $dir"
+                    status = "导出图片完成"
+                }.onFailure { failure ->
+                    if (failure is CancellationException) throw failure
+                    status = "导出图片失败：${failure.message ?: failure}"
+                }
+                busy = false
+            }
+        }
+        exportResult?.let { message ->
+            Spacer(Modifier.height(4.dp))
+            Text(message, fontSize = 10.sp, color = InkSoft)
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SectionLabel("导出文本 / HTML")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToolChip("导出 TXT", enabled = !busy && !textExporting) {
+                if (busy || textExporting) return@ToolChip
+                textExporting = true
+                val stem = documentName.substringBeforeLast('.').ifBlank { "document" }
+                scope.launch {
+                    val result = runCatching {
+                        withContext(Dispatchers.Default) { document.exportText("txt") }
+                    }
+                    textExporting = false
+                    result.onSuccess { text ->
+                        onSave("$stem.txt", text.encodeToByteArray())
+                    }.onFailure { failure ->
+                        if (failure is CancellationException) throw failure
+                        status = "导出文本失败：${failure.message ?: failure}"
+                    }
+                }
+            }
+            ToolChip("导出 HTML", enabled = !busy && !textExporting) {
+                if (busy || textExporting) return@ToolChip
+                textExporting = true
+                val stem = documentName.substringBeforeLast('.').ifBlank { "document" }
+                scope.launch {
+                    val result = runCatching {
+                        withContext(Dispatchers.Default) { document.exportText("html") }
+                    }
+                    textExporting = false
+                    result.onSuccess { text ->
+                        onSave("$stem.html", text.encodeToByteArray())
+                    }.onFailure { failure ->
+                        if (failure is CancellationException) throw failure
+                        status = "导出 HTML 失败：${failure.message ?: failure}"
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SectionLabel("图片转 PDF")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToolChip("添加图片（可多选）", enabled = !busy) { pickImages() }
+            ToolChip("清空", enabled = !busy && imageItems.isNotEmpty()) { imageItems = emptyList() }
+        }
+        if (imageItems.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "已选 ${imageItems.size} 张：" + imageItems.joinToString("、") { it.displayName }.take(120),
+                fontSize = 10.sp,
+                color = InkSoft,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToggleChip("适配 A4", imagePaper == "a4") { imagePaper = "a4" }
+            ToggleChip("按图片尺寸", imagePaper == "image") { imagePaper = "image" }
+        }
+        Spacer(Modifier.height(6.dp))
+        CompactField("页边距 (mm，仅适配纸张时生效)", imageMargin, Modifier.fillMaxWidth()) { imageMargin = it }
+        Spacer(Modifier.height(8.dp))
+        ToolChip("生成 PDF", enabled = !busy && imageItems.isNotEmpty()) {
+            val bytes = imageItems.map { it.bytes }
+            val paper = imagePaper
+            val margin = (imageMargin.toDoubleOrNull() ?: 0.0).coerceIn(0.0, 100.0)
+            run("图片转 PDF") {
+                PdfDocument.imagesToPdf(bytes, paper, margin, 96.0)
+            }
+            imageItems = emptyList()
         }
 
         Spacer(Modifier.height(12.dp))

@@ -79,6 +79,19 @@ actual object NativeBridge {
         fontBytes: ByteArray,
     ): Long
     private external fun nativeResizePages(handle: Long, pages: IntArray, sizeName: String): Long
+    private external fun nativeRedact(handle: Long, pageIndex: Int, rects: DoubleArray): Long
+    private external fun nativeCompress(handle: Long, mode: String, dpi: Double, quality: Int): Long
+    private external fun nativeSign(
+        handle: Long,
+        pageIndex: Int,
+        keyBytes: ByteArray,
+        certBytes: ByteArray,
+        reason: String,
+        location: String,
+        contact: String,
+        claimedTime: Long,
+    ): Long
+    private external fun nativeVerifySignatures(handle: Long, nowUnix: Long, anchorBytes: ByteArray): String
 
     actual fun abiVersion(): Int {
         ensureLoaded()
@@ -233,6 +246,35 @@ actual object NativeBridge {
     actual fun resizePages(handle: Long, pages: IntArray, sizeName: String): Long {
         ensureLoaded()
         return nativeResizePages(handle, pages, sizeName)
+    }
+
+    actual fun redact(handle: Long, pageIndex: Int, rects: DoubleArray): Long {
+        ensureLoaded()
+        return nativeRedact(handle, pageIndex, rects)
+    }
+
+    actual fun compress(handle: Long, mode: String, dpi: Double, quality: Int): Long {
+        ensureLoaded()
+        return nativeCompress(handle, mode, dpi, quality)
+    }
+
+    actual fun sign(
+        handle: Long,
+        pageIndex: Int,
+        keyBytes: ByteArray,
+        certBytes: ByteArray,
+        reason: String,
+        location: String,
+        contact: String,
+        claimedTime: Long,
+    ): Long {
+        ensureLoaded()
+        return nativeSign(handle, pageIndex, keyBytes, certBytes, reason, location, contact, claimedTime)
+    }
+
+    actual fun verifySignatures(handle: Long, nowUnix: Long, anchorBytes: ByteArray): String {
+        ensureLoaded()
+        return nativeVerifySignatures(handle, nowUnix, anchorBytes)
     }
 
     private val cachedFont: ByteArray by lazy { loadSystemFont() }

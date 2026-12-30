@@ -481,6 +481,10 @@ private class ReaderController(
         private set
 
     val onDocumentReplacedCallback: (PdfDocument) -> Unit = onDocumentReplaced
+    val documentFileName: String
+        get() = documentName
+    val saveDocumentCallback: (String, ByteArray) -> Unit
+        get() = onSave
 
     var scale by mutableStateOf(1.0f)
         private set
@@ -1169,7 +1173,9 @@ private fun ToolsPanel(controller: ReaderController) {
         document = controller.document,
         pageCount = controller.pageCount,
         currentPage = controller.pageIndex,
+        documentName = controller.documentFileName,
         onReplaced = controller.onDocumentReplacedCallback,
+        onSave = controller.saveDocumentCallback,
     )
 }
 

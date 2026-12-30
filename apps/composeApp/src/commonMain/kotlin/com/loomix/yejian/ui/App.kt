@@ -470,7 +470,7 @@ private fun ReaderScreen(
 
 @Stable
 private class ReaderController(
-    private val document: PdfDocument,
+    val document: PdfDocument,
     private val scope: CoroutineScope,
     val pageCount: Int,
     private val documentName: String,
@@ -479,6 +479,9 @@ private class ReaderController(
 ) {
     var pageIndex by mutableStateOf(0)
         private set
+
+    val onDocumentReplacedCallback: (PdfDocument) -> Unit = onDocumentReplaced
+
     var scale by mutableStateOf(1.0f)
         private set
     var bitmap by mutableStateOf<ImageBitmap?>(null)
@@ -836,6 +839,9 @@ private fun CompactReader(controller: ReaderController, documentName: String) {
                 CompactTab.Search -> Box(Modifier.fillMaxSize().background(Panel)) {
                     SearchPanel(controller)
                 }
+                CompactTab.Tools -> Box(Modifier.fillMaxSize().background(Panel)) {
+                    ToolsPanel(controller)
+                }
             }
         }
         DividerLine()
@@ -861,6 +867,7 @@ private enum class CompactTab(val label: String) {
     Read("阅读"),
     Text("文本"),
     Search("搜索"),
+    Tools("整理"),
 }
 
 @Composable
@@ -1095,6 +1102,7 @@ private enum class RightPanel(val label: String) {
     Outline("大纲"),
     Annot("批注"),
     Search("搜索"),
+    Tools("整理"),
 }
 
 @Composable
@@ -1113,6 +1121,7 @@ private fun RightPanelPane(
                 controller.ensurePageLines()
             }
             RightPanel.Search -> Unit
+            RightPanel.Tools -> Unit
         }
     }
     Column(modifier.background(Panel)) {
@@ -1148,9 +1157,20 @@ private fun RightPanelPane(
                 RightPanel.Outline -> OutlinePanel(controller)
                 RightPanel.Annot -> AnnotationsPanel(controller)
                 RightPanel.Search -> SearchPanel(controller)
+                RightPanel.Tools -> ToolsPanel(controller)
             }
         }
     }
+}
+
+@Composable
+private fun ToolsPanel(controller: ReaderController) {
+    DocumentToolsPanel(
+        document = controller.document,
+        pageCount = controller.pageCount,
+        currentPage = controller.pageIndex,
+        onReplaced = controller.onDocumentReplacedCallback,
+    )
 }
 
 

@@ -23,7 +23,9 @@ use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jstring};
 use laminapdf::{Document, MergeInput, MergeOptions, SaveOptions};
 use pagelens_annot::{AnnotationKind, AnnotationRequest, Rect, add_annotations, list_annotations};
 use pagelens_core::{ABI_VERSION, PageLensError, Result, VERSION, read_file, write_atomic};
+use pagelens_meta::{MetaPatch, read_metadata, write_metadata};
 use pagelens_render::{page_count, render_page_png};
+use pagelens_security::{EncryptPermissions, encrypt};
 use pagelens_text::{extract_text, outline, page_lines, search};
 use pagelens_tools::{
     delete_pages, extract_pages, flatten_form, insert_blank_pages, reorder_pages, rotate_pages,
@@ -733,6 +735,159 @@ pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeSave<'loca
     })();
     if let Err(error) = result {
         throw_runtime(&mut env, error.to_string());
+    }
+}
+
+/// 权限位掩码：打印 / 高分辨率打印 / 复制 / 填写表单 / 批注 / 装配页面。
+const PERM_PRINT: jint = 1;
+const PERM_HIGH_RES_PRINT: jint = 2;
+const PERM_COPY: jint = 4;
+const PERM_FILL_FORMS: jint = 8;
+const PERM_COMMENT: jint = 16;
+const PERM_ASSEMBLE: jint = 32;
+
+fn permissions_from_mask(mask: jint) -> EncryptPermissions {
+    let allow_print = mask & PERM_PRINT != 0;
+    EncryptPermissions {
+        allow_print,
+        allow_high_resolution_print: allow_print && (mask & PERM_HIGH_RES_PRINT != 0),
+        allow_copy: mask & PERM_COPY != 0,
+        allow_fill_forms: mask & PERM_FILL_FORMS != 0,
+        allow_comment: mask & PERM_COMMENT != 0,
+        allow_assemble: mask & PERM_ASSEMBLE != 0,
+    }
+}
+
+/// `NativeBridge.nativeEncrypt(handle, userPassword, ownerPassword, permissionsMask): Long`
+///
+/// 为会话设置打开密码与权限密码并返回新会话句柄（原会话保持不变）。
+/// 权限位见 `PERM_*`；`ownerPassword` 传空串时由内核自动生成所有者口令。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeEncrypt<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    user_password: JString<'local>,
+    owner_password: JString<'local>,
+    permissions_mask: jint,
+) -> jlong {
+    let user_password = match java_string(&mut env, &user_password) {
+        Ok(value) => value,
+        Err(error) => {
+            throw_runtime(&mut env, error);
+            return 0;
+        }
+    };
+    let owner_password = match java_string(&mut env, &owner_password) {
+        Ok(value) => value,
+        Err(error) => {
+            throw_runtime(&mut env, error);
+            return 0;
+        }
+    };
+    let result = (|| -> Result<jlong> {
+        let bytes = session_bytes(handle)?;
+        let permissions = permissions_from_mask(permissions_mask);
+        let locked = encrypt(&bytes, &user_password, &owner_password, &permissions)?;
+        Ok(insert_session(locked))
+    })();
+    match result {
+        Ok(handle) => handle,
+        Err(error) => {
+            throw_runtime(&mut env, error.to_string());
+            0
+        }
+    }
+}
+
+/// `NativeBridge.nativeMetaRead(handle): String`
+///
+/// 返回 `字段\t值` 逐行文本，字段依次为 title / authors / subject / keywords / creator / producer，
+/// 缺失字段值为空串；authors 以 `; ` 连接。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeMetaRead<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+) -> jstring {
+    let result = (|| -> Result<String> {
+        let bytes = session_bytes(handle)?;
+        let meta = read_metadata(&bytes)?;
+        let clean = |value: Option<String>| -> String {
+            value.unwrap_or_default().replace(['\r', '\n', '\t'], " ")
+        };
+        let lines = [
+            format!("title\t{}", clean(meta.title)),
+            format!("authors\t{}", clean(Some(meta.authors.join("; ")))),
+            format!("subject\t{}", clean(meta.subject)),
+            format!("keywords\t{}", clean(meta.keywords)),
+            format!("creator\t{}", clean(meta.creator)),
+            format!("producer\t{}", clean(meta.producer)),
+        ];
+        Ok(lines.join("\n"))
+    })();
+    match result {
+        Ok(text) => new_java_string(&mut env, &text),
+        Err(error) => {
+            throw_runtime(&mut env, error.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// `NativeBridge.nativeMetaWrite(handle, title, authors, subject, keywords, creator): Long`
+///
+/// 写入文档属性并返回新会话句柄（原会话保持不变）；`authors` 以 `;` 分隔多个作者。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeMetaWrite<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    title: JString<'local>,
+    authors: JString<'local>,
+    subject: JString<'local>,
+    keywords: JString<'local>,
+    creator: JString<'local>,
+) -> jlong {
+    let mut read_all = || -> std::result::Result<(String, String, String, String, String), String> {
+        Ok((
+            java_string(&mut env, &title)?,
+            java_string(&mut env, &authors)?,
+            java_string(&mut env, &subject)?,
+            java_string(&mut env, &keywords)?,
+            java_string(&mut env, &creator)?,
+        ))
+    };
+    let (title, authors, subject, keywords, creator) = match read_all() {
+        Ok(values) => values,
+        Err(error) => {
+            throw_runtime(&mut env, error);
+            return 0;
+        }
+    };
+    let result = (|| -> Result<jlong> {
+        let bytes = session_bytes(handle)?;
+        let author_list: Vec<String> = authors
+            .split(';')
+            .map(|author| author.trim().to_owned())
+            .filter(|author| !author.is_empty())
+            .collect();
+        let patch = MetaPatch {
+            title: Some(title),
+            authors: Some(author_list),
+            subject: Some(subject),
+            keywords: Some(keywords),
+            creator: Some(creator),
+        };
+        let updated = write_metadata(&bytes, &patch)?;
+        Ok(insert_session(updated))
+    })();
+    match result {
+        Ok(handle) => handle,
+        Err(error) => {
+            throw_runtime(&mut env, error.to_string());
+            0
+        }
     }
 }
 

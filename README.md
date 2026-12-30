@@ -7,7 +7,7 @@
 - **平台**：Windows 10/11 x64（先行）+ Android（一期同源）
 - **技术**：Rust 自研 PDF 内核 + Kotlin / Compose Multiplatform 共享 UI + 手写 JNI 绑定
 - **协议**：[Apache-2.0](LICENSE)
-- **状态**：M1——在 M0 双端阅读壳之上完成大纲、文本行坐标、批注写入/读取（高亮/下划线/删除线/波浪线/便签）、另存为；**v0.3 首次公开版** 范围见 [docs/PRD.md](docs/PRD.md)
+- **状态**：M3——内核已覆盖阅读与批注、表单展平、页面整理、水印/页眉页脚/页尺寸统一、密文涂黑、压缩、AES-256 加密、文档属性、数字签名与验签、离线 OCR 与双层可搜索 PDF、图片/文本/HTML 导出、图片转 PDF 与 CLI 批处理；**v0.3 首次公开版** 范围见 [docs/PRD.md](docs/PRD.md)
 
 ## 规划能力（v0.3 首次公开版 = M1 + M2 + M3）
 
@@ -21,14 +21,15 @@
 
 后续 v1.0（M4）：正文行/框级编辑、图片与对象编辑、表单设计器。**v0.3 不包含** 云同步、在线 AI、Word 级整篇重排。
 
-## 当前进度（M1）
+## 当前进度（M3 内核与共享 UI）
 
-- **Rust 内核**：`pagelens-core / render / text / annot / ocr / convert / cli / ffi` 八个 crate；渲染、文本提取（NFKC 归一化）、全文搜索、合并、页面文本行坐标、大纲读取、批注读写（高亮/下划线/删除线/波浪线/便签）已可用
-- **CLI**：`pagelens info / render / extract-text / search / merge / outline / annot list / annot add`
-- **JNI 绑定**：`pagelens-ffi` 导出 `com.loomix.yejian.core.NativeBridge` 的版本探针、打开（路径/字节）、页数、渲染 PNG、文本提取、搜索、合并、大纲、文本行、批注列表、添加批注、读取字节、保存、关闭
-- **双端 UI**：Compose Multiplatform 共享界面——打开 PDF、分页渲染、缩放、页面列表、全文文本、全文搜索；**M1 新增** 大纲面板、批注面板（按文本行加高亮/下划线/删除线/便签并填写批注文字）、已有批注列表跳转、另存为；桌面宽屏三栏（页面 / 画布 / 文本·大纲·批注·搜索），移动端底部三标签（阅读 / 文本 / 搜索）
+- **Rust 内核**：`pagelens-core / render / text / annot / tools / security / meta / stamp / paper / redact / optimize / sign / ocr / convert / cli / ffi` 十六个 crate；渲染、文本提取（NFKC 归一化）、全文搜索、合并、大纲、文本行坐标、批注读写、表单展平、页面旋转/增删/重排/提取/插空白页、水印、页眉页脚、页尺寸统一、密文涂黑（转高分辨率图像并真正移除原文）、无损/栅格压缩、AES-256 加密与权限、文档属性读写、数字签名（PKCS#8 + X.509）与验签、扫描件检测、离线 OCR（RapidOCR PP-OCRv4：检测/方向/识别）与双层可搜索 PDF（支持校对改字写回文字层）、JPEG/PNG 导出、TXT/HTML 导出、图片转 PDF（JPG/PNG/WebP/BMP/TIFF）
+- **CLI**：三个可执行文件——`pagelens`（阅读、批注、页面整理、水印、页眉页脚、页尺寸、密文涂黑、压缩、OCR、图片导出、图片转 PDF 与 `batch` 批处理）、`pagelens-admin`（加密、文档属性、数字签名与验签）、`pagelens-export`（PNG/JPEG、文本、HTML、图片转 PDF）
+- **JNI 绑定**：`pagelens-ffi` 导出 `com.loomix.yejian.core.NativeBridge` 的版本探针、打开（路径/字节）、页数、渲染 PNG、文本提取、搜索、合并、大纲、文本行、批注、页面整理、加密、文档属性、水印/页眉页脚/页尺寸、密文涂黑、压缩、签名与验签、扫描检测、OCR 识别与可搜索 PDF、图片/文本导出、图片转 PDF、读取字节、保存、关闭
+- **双端 UI**：Compose Multiplatform 共享界面——打开 PDF、分页渲染、缩放、页面列表、全文文本、全文搜索、大纲、批注；**整理面板**覆盖页面旋转/调整/增删、展平表单、安全分享副本、水印、页眉页脚、页尺寸统一、密文涂黑、压缩、加密、文档属性、数字签名与验签、扫描件检测与 OCR 校对、导出图片、导出文本/HTML、图片转 PDF
+- **OCR 模型**：不随源码入库，由 `scripts/fetch-ocr-models.py` 从 PyPI 的 `rapidocr_onnxruntime` 包下载 PP-OCRv4 三个 ONNX 模型与字典；Android 端在启动时把模型从 APK assets 释放到应用私有目录并设置给内核
 - **文件关联**：Windows 安装器（MSI）注册 `.pdf` 默认打开方式；Android 声明 `application/pdf` 的 VIEW Intent 并直接打开传入的 PDF
-- **CI**：Rust（Linux + Windows）、Compose Desktop + JNI 集成测试（Linux + Windows）、Android Debug APK
+- **CI**：Rust（Linux + Windows）、Compose Desktop + JNI 集成测试（Linux + Windows）、Android Debug APK；构建前自动拉取 OCR 模型
 
 ## 文档
 
@@ -63,7 +64,16 @@ pagelens merge -o 合集.pdf a.pdf b.pdf               # 合并多个 PDF
 pagelens outline <PDF>                               # 查看书签大纲
 pagelens annot list <PDF>                            # 列出批注
 pagelens annot add <PDF> --page 1 --kind highlight --rect 72,500,300,530 -c 重点 -o out.pdf
+pagelens to-image <PDF> -o out/page --format jpeg --dpi 150 --all
+pagelens ocr <PDF> --searchable -o 可搜索.pdf --dpi 300
+pagelens img2pdf -o 图片合集.pdf --paper a4 --margin 10 a.jpg b.png
+pagelens batch to-image --input 文件夹/ --output-dir out/ --format jpeg --json
+pagelens-export jpeg <PDF> --all --dpi 150 -o out/page.png
+pagelens-export html <PDF> -o paper.html
+pagelens-admin encrypt <PDF> -o 加密.pdf --user-password 口令 --no-copy
 ```
+
+更多命令与参数见 [docs/CLI-COMMANDS.md](docs/CLI-COMMANDS.md)。
 
 ### 桌面端（Windows / Linux JVM）
 
@@ -89,12 +99,20 @@ gradle -p apps :composeApp:assembleDebug
 
 ```text
 crates/
-  pagelens-core     错误/版本/原子写文件（COS 与对象模型后续落地）
+  pagelens-core     错误/版本/原子写文件
   pagelens-render   hayro 纯 Rust 渲染（单页 PNG）
   pagelens-text     laminapdf 文本提取、NFKC 归一化、全文搜索
-  pagelens-annot    批注/表单/密文共享类型（M1/M2 落地）
-  pagelens-ocr      离线 OCR 选项与边界（M3 接入 ort + RapidOCR）
-  pagelens-convert  导出参数与边界（M3 落地）
+  pagelens-annot    批注读写、表单展平、安全分享副本
+  pagelens-tools    页面旋转/增删/重排/提取/插空白页
+  pagelens-meta     文档属性读写
+  pagelens-security AES-256 加密与权限
+  pagelens-stamp    文字水印
+  pagelens-paper    页眉页脚、页码与页尺寸统一
+  pagelens-redact   密文涂黑（栅格重绘并移除原文）
+  pagelens-optimize 无损/栅格压缩
+  pagelens-sign     数字签名与验签
+  pagelens-ocr      离线 OCR（ort + RapidOCR PP-OCRv4）与双层可搜索 PDF
+  pagelens-convert  JPEG/PNG 导出、TXT/HTML 导出、图片转 PDF
   pagelens-cli      `pagelens` 命令行工具
   pagelens-ffi      C ABI 版本探针 + 手写 JNI 导出（Windows JVM / Android 共用）
 apps/

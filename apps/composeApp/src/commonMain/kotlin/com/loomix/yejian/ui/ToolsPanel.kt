@@ -74,6 +74,18 @@ fun DocumentToolsPanel(
     var keywords by remember(document) { mutableStateOf("") }
     var creator by remember(document) { mutableStateOf("") }
 
+    // 水印表单
+    var watermarkText by remember(document) { mutableStateOf("内部资料 请勿外传") }
+    var watermarkSize by remember(document) { mutableStateOf("48") }
+    var watermarkOpacity by remember(document) { mutableStateOf("25") }
+    var watermarkAngle by remember(document) { mutableStateOf("45") }
+    var watermarkAllPages by remember(document) { mutableStateOf(true) }
+    var watermarkHideable by remember(document) { mutableStateOf(true) }
+
+    // 页眉页脚表单
+    var headerSlots by remember(document) { mutableStateOf(List(6) { "" }) }
+    var folioSize by remember(document) { mutableStateOf("9") }
+
     LaunchedEffect(document) {
         if (!metaLoaded) {
             val result = runCatching { withContext(Dispatchers.Default) { document.metadata() } }
@@ -107,6 +119,8 @@ fun DocumentToolsPanel(
             busy = false
         }
     }
+
+    val slotLabels = listOf("顶部左", "顶部中", "顶部右", "底部左", "底部中", "底部右")
 
     Column(
         modifier
@@ -187,6 +201,89 @@ fun DocumentToolsPanel(
             }
             ToolChip("安全分享副本", enabled = !busy) {
                 run("生成安全分享副本") { document.sanitised() }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SectionLabel("文字水印")
+        CompactField("水印文字", watermarkText, Modifier.fillMaxWidth()) { watermarkText = it }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            CompactField("字号", watermarkSize, Modifier.weight(1f)) { watermarkSize = it }
+            CompactField("透明度%", watermarkOpacity, Modifier.weight(1f)) { watermarkOpacity = it }
+            CompactField("角度°", watermarkAngle, Modifier.weight(1f)) { watermarkAngle = it }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToggleChip("全部页面", watermarkAllPages) { watermarkAllPages = !watermarkAllPages }
+            ToggleChip("可隐藏", watermarkHideable) { watermarkHideable = !watermarkHideable }
+        }
+        Spacer(Modifier.height(8.dp))
+        ToolChip("添加水印", enabled = !busy && watermarkText.isNotBlank()) {
+            val fontSize = (watermarkSize.toDoubleOrNull() ?: 48.0).coerceIn(1.0, 500.0)
+            val alpha = ((watermarkOpacity.toDoubleOrNull() ?: 25.0) / 100.0).coerceIn(0.0, 1.0)
+            val degrees = (watermarkAngle.toDoubleOrNull() ?: 45.0).coerceIn(-360.0, 360.0)
+            run("添加水印") {
+                document.watermarked(
+                    text = watermarkText.trim(),
+                    pages = if (watermarkAllPages) emptyList() else listOf(currentPage),
+                    size = fontSize,
+                    opacity = alpha,
+                    angle = degrees,
+                    hideable = watermarkHideable,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SectionLabel("页眉页脚")
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (index in 0..2) {
+                CompactField(slotLabels[index], headerSlots[index], Modifier.weight(1f)) { value ->
+                    headerSlots = headerSlots.toMutableList().also { it[index] = value }
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (index in 3..5) {
+                CompactField(slotLabels[index], headerSlots[index], Modifier.weight(1f)) { value ->
+                    headerSlots = headerSlots.toMutableList().also { it[index] = value }
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            CompactField("字号", folioSize, Modifier.weight(1f)) { folioSize = it }
+            ToolChip("写入页眉页脚", enabled = !busy && headerSlots.any { it.isNotBlank() }) {
+                val fontSize = (folioSize.toDoubleOrNull() ?: 9.0).coerceIn(1.0, 500.0)
+                run("写入页眉页脚") {
+                    document.withHeaderFooter(slots = headerSlots, size = fontSize)
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "占位符：{page} 当前页码、{pages} 总页数、{label} 页标签",
+            fontSize = 10.sp,
+            color = InkSoft,
+        )
+
+        Spacer(Modifier.height(14.dp))
+        SectionLabel("页面尺寸统一（等比缩放居中）")
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (sizeName in listOf("a4", "a5", "a6")) {
+                ToolChip(sizeName.uppercase(), enabled = !busy) {
+                    run("统一页面尺寸") { document.withPageSize(sizeName = sizeName) }
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (sizeName in listOf("a3", "letter", "legal")) {
+                ToolChip(sizeName.replaceFirstChar { it.uppercase() }, enabled = !busy) {
+                    run("统一页面尺寸") { document.withPageSize(sizeName = sizeName) }
+                }
             }
         }
 
@@ -306,6 +403,23 @@ private fun MetaField(label: String, value: String, onValueChange: (String) -> U
         singleLine = true,
         placeholder = { Text(label, fontSize = 12.sp) },
         textStyle = TextStyle(fontSize = 12.sp),
+    )
+}
+
+@Composable
+private fun CompactField(
+    placeholder: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    onValueChange: (String) -> Unit,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        singleLine = true,
+        placeholder = { Text(placeholder, fontSize = 11.sp) },
+        textStyle = TextStyle(fontSize = 11.sp),
     )
 }
 

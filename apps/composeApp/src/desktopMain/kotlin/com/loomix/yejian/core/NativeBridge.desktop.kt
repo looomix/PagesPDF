@@ -66,6 +66,26 @@ actual object NativeBridge {
         keywords: String,
         creator: String,
     ): Long
+    private external fun nativeWatermark(
+        handle: Long,
+        pages: IntArray,
+        text: String,
+        size: Double,
+        opacity: Double,
+        angle: Double,
+        hideable: Boolean,
+        fontBytes: ByteArray,
+    ): Long
+    private external fun nativeHeaderFooter(
+        handle: Long,
+        pages: IntArray,
+        slots: Array<String?>,
+        size: Double,
+        date: String,
+        file: String,
+        fontBytes: ByteArray,
+    ): Long
+    private external fun nativeResizePages(handle: Long, pages: IntArray, sizeName: String): Long
 
     actual fun abiVersion(): Int {
         ensureLoaded()
@@ -188,6 +208,68 @@ actual object NativeBridge {
     ): Long {
         ensureLoaded()
         return nativeMetaWrite(handle, title, authors, subject, keywords, creator)
+    }
+
+    actual fun watermark(
+        handle: Long,
+        pages: IntArray,
+        text: String,
+        size: Double,
+        opacity: Double,
+        angle: Double,
+        hideable: Boolean,
+        fontBytes: ByteArray,
+    ): Long {
+        ensureLoaded()
+        return nativeWatermark(handle, pages, text, size, opacity, angle, hideable, fontBytes)
+    }
+
+    actual fun headerFooter(
+        handle: Long,
+        pages: IntArray,
+        slots: Array<String?>,
+        size: Double,
+        date: String,
+        file: String,
+        fontBytes: ByteArray,
+    ): Long {
+        ensureLoaded()
+        return nativeHeaderFooter(handle, pages, slots, size, date, file, fontBytes)
+    }
+
+    actual fun resizePages(handle: Long, pages: IntArray, sizeName: String): Long {
+        ensureLoaded()
+        return nativeResizePages(handle, pages, sizeName)
+    }
+
+    private val cachedFont: ByteArray by lazy { loadSystemFont() }
+
+    actual fun systemFontBytes(): ByteArray = cachedFont
+
+    private fun loadSystemFont(): ByteArray {
+        val windir = System.getenv("WINDIR") ?: System.getenv("SystemRoot") ?: "C:\\Windows"
+        val candidates = buildList {
+            System.getProperty("pagelens.cjk.font")?.takeIf { it.isNotBlank() }?.let(::add)
+            add("$windir\\Fonts\\msyh.ttc")
+            add("$windir\\Fonts\\simhei.ttf")
+            add("$windir\\Fonts\\Deng.ttf")
+            add("$windir\\Fonts\\simsun.ttc")
+            add("$windir\\Fonts\\simkai.ttf")
+            add("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
+            add("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf")
+            add("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc")
+            add("/usr/share/fonts/truetype/arphic/uming.ttc")
+            add("/System/Library/Fonts/PingFang.ttc")
+            add("/System/Library/Fonts/STHeiti Light.ttc")
+        }
+        for (path in candidates) {
+            val file = File(path)
+            if (file.isFile) {
+                val bytes = runCatching { file.readBytes() }.getOrNull()
+                if (bytes != null && bytes.isNotEmpty()) return bytes
+            }
+        }
+        return ByteArray(0)
     }
 
     actual fun close(handle: Long) {

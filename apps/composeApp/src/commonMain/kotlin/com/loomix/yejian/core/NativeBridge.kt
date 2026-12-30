@@ -49,6 +49,35 @@ expect object NativeBridge {
         keywords: String,
         creator: String,
     ): Long
+    /** 叠加文字水印并返回新句柄；`fontBytes` 为空数组时使用内建字体（仅适合西文）。 */
+    fun watermark(
+        handle: Long,
+        pages: IntArray,
+        text: String,
+        size: Double,
+        opacity: Double,
+        angle: Double,
+        hideable: Boolean,
+        fontBytes: ByteArray,
+    ): Long
+
+    /** 写入页眉页脚并返回新句柄；`slots` 依次为顶部左/中/右、底部左/中/右（空串表示空槽）。 */
+    fun headerFooter(
+        handle: Long,
+        pages: IntArray,
+        slots: Array<String?>,
+        size: Double,
+        date: String,
+        file: String,
+        fontBytes: ByteArray,
+    ): Long
+
+    /** 统一页面纸张并返回新句柄；`sizeName` 为 a3/a4/a5/a6/letter/legal。 */
+    fun resizePages(handle: Long, pages: IntArray, sizeName: String): Long
+
+    /** 返回一份支持中文的系统字体字节（找不到时为空数组）。 */
+    fun systemFontBytes(): ByteArray
+
     fun bytes(handle: Long): ByteArray
     fun save(handle: Long, path: String)
     fun close(handle: Long)

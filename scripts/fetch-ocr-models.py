@@ -2,8 +2,8 @@
 """下载 RapidOCR 离线 OCR 模型（PP-OCRv4 中文简繁 + 英文）到 crates/pagelens-ocr/models。
 
 只使用 Python 标准库：从 PyPI 下载固定版本的 rapidocr_onnxruntime wheel，解压其中的
-三个 ONNX 模型并校验大小。keys.txt 随仓库文本提交，无需下载；若目标目录缺少 keys.txt
-且 PyPI 包内提供字典文件则一并复制。
+三个 ONNX 模型并校验大小。若目标目录缺少 keys.txt，则从 rec 模型的 ONNX 元数据
+（metadata_props 的 character 字段）提取字符表写出，结果与仓库内 keys.txt 字节一致。
 """
 
 from __future__ import annotations
@@ -28,7 +28,56 @@ MIN_SIZES = {
     "ch_ppocr_mobile_v2.0_cls_infer.onnx": 200_000,
     "ch_PP-OCRv4_rec_infer.onnx": 5_000_000,
 }
-DICT_CANDIDATES = ["keys.txt", "ppocr_keys_v1.txt", "ch_PP-OCRv4_rec_infer_dict.txt"]
+
+
+def _read_varint(data: bytes, index: int) -> tuple[int, int]:
+    result = 0
+    shift = 0
+    while True:
+        byte = data[index]
+        index += 1
+        result |= (byte & 0x7F) << shift
+        if byte < 0x80:
+            return result, index
+        shift += 7
+
+
+def _iter_fields(data: bytes):
+    index = 0
+    length = len(data)
+    while index < length:
+        tag, index = _read_varint(data, index)
+        field = tag >> 3
+        wire = tag & 7
+        if wire == 0:
+            _, index = _read_varint(data, index)
+        elif wire == 1:
+            index += 8
+        elif wire == 5:
+            index += 4
+        elif wire == 2:
+            size, index = _read_varint(data, index)
+            yield field, data[index : index + size]
+            index += size
+        else:
+            raise RuntimeError(f"ONNX 元数据解析失败：未知 protobuf wire type {wire}")
+
+
+def extract_character_table(model_bytes: bytes) -> bytes:
+    """从 PaddleOCR 识别模型 ONNX metadata_props 的 character 字段提取字符表。"""
+    table: bytes | None = None
+    for field, payload in _iter_fields(model_bytes):
+        if field != 14:  # ModelProto.metadata_props
+            continue
+        entry: dict[int, bytes] = {}
+        for sub_field, sub_payload in _iter_fields(payload):
+            if sub_field in (1, 2):
+                entry[sub_field] = sub_payload
+        if entry.get(1) == b"character":
+            table = entry.get(2, b"")
+    if not table:
+        raise RuntimeError("识别模型缺少 character 元数据，无法生成 keys.txt")
+    return table if table.endswith(b"\n") else table + b"\n"
 
 
 def fetch(url: str, timeout: int = 60) -> bytes:
@@ -72,11 +121,14 @@ def main() -> int:
     print(f"已下载 {len(wheel_bytes) / 1024 / 1024:.1f} MB，解压模型…")
 
     found: dict[str, bytes] = {}
+    rec_bytes: bytes | None = None
     with zipfile.ZipFile(io.BytesIO(wheel_bytes)) as archive:
         for member in archive.namelist():
             name = Path(member).name
-            if name in missing or (need_dict and name in DICT_CANDIDATES):
+            if name in missing:
                 found[name] = archive.read(member)
+                if name == MODEL_FILES[2]:
+                    rec_bytes = found[name]
 
     for name in MODEL_FILES:
         target = out / name
@@ -92,11 +144,14 @@ def main() -> int:
             print(f"  {name}: {len(data):,} 字节")
 
     if need_dict:
-        for candidate in DICT_CANDIDATES:
-            if candidate in found:
-                (out / "keys.txt").write_bytes(found[candidate])
-                print(f"  keys.txt ← {candidate}")
-                break
+        rec_path = out / MODEL_FILES[2]
+        if rec_bytes is None and rec_path.is_file():
+            rec_bytes = rec_path.read_bytes()
+        if rec_bytes is None:
+            raise RuntimeError(f"缺少识别模型 {MODEL_FILES[2]}，无法生成 keys.txt")
+        table = extract_character_table(rec_bytes)
+        (out / "keys.txt").write_bytes(table)
+        print(f"  keys.txt: {len(table):,} 字节（取自识别模型 character 元数据）")
 
     missing_after = [name for name in MODEL_FILES if not (out / name).is_file()]
     if missing_after:

@@ -106,7 +106,12 @@ mod tests {
         let font = builder.standard_font(Standard14::Helvetica).unwrap();
         let mut page = builder.page(PageSize::A4);
         page.surface()
-            .text("meta", &font, Pt::new(12.0), PointPt::from_points(72.0, 72.0))
+            .text(
+                "meta",
+                &font,
+                Pt::new(12.0),
+                PointPt::from_points(72.0, 72.0),
+            )
             .unwrap();
         page.finish().unwrap();
         builder

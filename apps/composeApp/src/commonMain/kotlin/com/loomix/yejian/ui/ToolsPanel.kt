@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,9 +28,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.loomix.yejian.core.DocumentMeta
+import com.loomix.yejian.core.EncryptPolicy
 import com.loomix.yejian.core.PdfDocument
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -36,7 +42,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 文档整理面板：把内核已经具备的页面整理、清理与安全副本能力暴露给双端界面。
+ * 文档整理面板：把内核已经具备的页面整理、清理、安全副本、加密与文档属性能力暴露给双端界面。
  * 每个操作都会生成一份新文档并交给 [onReplaced]，由外层替换当前文档。
  */
 @Composable
@@ -51,6 +57,40 @@ fun DocumentToolsPanel(
     var busy by remember(document) { mutableStateOf(false) }
     var status by remember(document) { mutableStateOf<String?>(null) }
 
+    // 加密表单
+    var userPassword by remember(document) { mutableStateOf("") }
+    var ownerPassword by remember(document) { mutableStateOf("") }
+    var allowPrint by remember(document) { mutableStateOf(true) }
+    var allowCopy by remember(document) { mutableStateOf(true) }
+    var allowComment by remember(document) { mutableStateOf(true) }
+
+    // 文档属性表单
+    var metaLoaded by remember(document) { mutableStateOf(false) }
+    var metaError by remember(document) { mutableStateOf<String?>(null) }
+    var producer by remember(document) { mutableStateOf("") }
+    var title by remember(document) { mutableStateOf("") }
+    var authors by remember(document) { mutableStateOf("") }
+    var subject by remember(document) { mutableStateOf("") }
+    var keywords by remember(document) { mutableStateOf("") }
+    var creator by remember(document) { mutableStateOf("") }
+
+    LaunchedEffect(document) {
+        if (!metaLoaded) {
+            val result = runCatching { withContext(Dispatchers.Default) { document.metadata() } }
+            result.onSuccess { meta: DocumentMeta ->
+                producer = meta.producer
+                title = meta.title
+                authors = meta.authors.joinToString("; ")
+                subject = meta.subject
+                keywords = meta.keywords
+                creator = meta.creator
+            }.onFailure { failure ->
+                metaError = failure.message ?: failure.toString()
+            }
+            metaLoaded = true
+        }
+    }
+
     fun run(label: String, operation: () -> PdfDocument) {
         if (busy) return
         busy = true
@@ -58,7 +98,7 @@ fun DocumentToolsPanel(
         scope.launch {
             val result = runCatching { withContext(Dispatchers.Default) { operation() } }
             result.onSuccess { updated ->
-                status = "$label 完成"
+                status = "$label 完成，可点「另存为」保存"
                 onReplaced(updated)
             }.onFailure { failure ->
                 if (failure is CancellationException) throw failure
@@ -150,6 +190,92 @@ fun DocumentToolsPanel(
             }
         }
 
+        Spacer(Modifier.height(14.dp))
+        SectionLabel("文档加密")
+        OutlinedTextField(
+            value = userPassword,
+            onValueChange = { userPassword = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("打开密码（为空表示不需要密码即可打开）", fontSize = 12.sp) },
+            textStyle = TextStyle(fontSize = 12.sp),
+            visualTransformation = PasswordVisualTransformation(),
+        )
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = ownerPassword,
+            onValueChange = { ownerPassword = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("权限密码（为空则自动生成）", fontSize = 12.sp) },
+            textStyle = TextStyle(fontSize = 12.sp),
+            visualTransformation = PasswordVisualTransformation(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToggleChip("允许打印", allowPrint) { allowPrint = !allowPrint }
+            ToggleChip("允许复制", allowCopy) { allowCopy = !allowCopy }
+            ToggleChip("允许批注", allowComment) { allowComment = !allowComment }
+        }
+        Spacer(Modifier.height(8.dp))
+        ToolChip(
+            "加密文档",
+            enabled = !busy && (userPassword.isNotEmpty() || ownerPassword.isNotEmpty()),
+        ) {
+            run("加密文档") {
+                document.encrypted(
+                    userPassword = userPassword,
+                    ownerPassword = ownerPassword,
+                    policy = EncryptPolicy(
+                        allowPrint = allowPrint,
+                        highResolutionPrint = allowPrint,
+                        allowCopy = allowCopy,
+                        allowFillForms = allowCopy,
+                        allowComment = allowComment,
+                        allowAssemble = allowComment,
+                    ),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SectionLabel("文档属性")
+        when {
+            metaError != null -> Text(
+                text = "读取属性失败：$metaError",
+                fontSize = 11.sp,
+                color = Seal,
+            )
+            !metaLoaded -> Text("正在读取文档属性…", fontSize = 11.sp, color = InkSoft)
+            else -> {
+                MetaField("标题", title) { title = it }
+                Spacer(Modifier.height(6.dp))
+                MetaField("作者（多个用分号隔开）", authors) { authors = it }
+                Spacer(Modifier.height(6.dp))
+                MetaField("主题", subject) { subject = it }
+                Spacer(Modifier.height(6.dp))
+                MetaField("关键词", keywords) { keywords = it }
+                Spacer(Modifier.height(6.dp))
+                MetaField("创建程序", creator) { creator = it }
+                if (producer.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("生成程序：$producer", fontSize = 11.sp, color = InkSoft)
+                }
+                Spacer(Modifier.height(8.dp))
+                ToolChip("保存属性", enabled = !busy) {
+                    run("保存文档属性") {
+                        document.withMetadata(
+                            title = title,
+                            authors = authors.split(';').map { it.trim() }.filter { it.isNotEmpty() },
+                            subject = subject,
+                            keywords = keywords,
+                            creator = creator,
+                        )
+                    }
+                }
+            }
+        }
+
         Spacer(Modifier.height(12.dp))
         Text(
             text = "操作作用于新文档副本，原文件不会被改写；处理后可点「另存为」保存。",
@@ -172,6 +298,18 @@ fun DocumentToolsPanel(
 }
 
 @Composable
+private fun MetaField(label: String, value: String, onValueChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        placeholder = { Text(label, fontSize = 12.sp) },
+        textStyle = TextStyle(fontSize = 12.sp),
+    )
+}
+
+@Composable
 private fun SectionLabel(text: String) {
     Text(
         text = text,
@@ -181,6 +319,27 @@ private fun SectionLabel(text: String) {
         letterSpacing = 1.sp,
         modifier = Modifier.padding(bottom = 6.dp),
     )
+}
+
+@Composable
+private fun ToggleChip(text: String, checked: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(999.dp)
+    Box(
+        modifier = Modifier
+            .clip(shape)
+            .background(if (checked) AccentSoft else Color.White)
+            .border(1.dp, if (checked) Accent else DividerColor, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            fontSize = 12.sp,
+            color = if (checked) Accent else InkSoft,
+            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
+        )
+    }
 }
 
 @Composable

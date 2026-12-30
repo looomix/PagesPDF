@@ -25,3 +25,10 @@ expect fun decodeImageBitmap(bytes: ByteArray): ImageBitmap?
  */
 @Composable
 expect fun rememberSaveDocumentPicker(onResult: (String?) -> Unit): (String, ByteArray) -> Unit
+/** 打开系统图片选择器（可多选）；每选中一张图片回调一次。 */
+@Composable
+expect fun rememberImagePicker(onPicked: (PickedDocument) -> Unit): () -> Unit
+
+/** 默认导出目录（桌面为「文档/PageLens」，Android 为应用外部文件目录下 exports）。 */
+@Composable
+expect fun rememberDefaultExportDirectory(): String

@@ -77,3 +77,29 @@ actual fun rememberSaveDocumentPicker(onResult: (String?) -> Unit): (String, Byt
         }
     }
 }
+@Composable
+actual fun rememberImagePicker(onPicked: (PickedDocument) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val currentOnPicked by rememberUpdatedState(onPicked)
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        for (uri in uris) {
+            val bytes = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull() ?: continue
+            val name = queryDisplayName(context, uri) ?: uri.lastPathSegment ?: "图片.png"
+            currentOnPicked(PickedDocument(name, bytes))
+        }
+    }
+    return remember(launcher) {
+        { launcher.launch("image/*") }
+    }
+}
+
+@Composable
+actual fun rememberDefaultExportDirectory(): String {
+    val context = LocalContext.current
+    return remember(context) {
+        val base = context.getExternalFilesDir(null) ?: context.filesDir
+        java.io.File(base, "exports").absolutePath
+    }
+}

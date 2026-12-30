@@ -57,3 +57,28 @@ actual fun rememberSaveDocumentPicker(onResult: (String?) -> Unit): (String, Byt
         }
     }
 }
+@Composable
+actual fun rememberImagePicker(onPicked: (PickedDocument) -> Unit): () -> Unit {
+    val currentOnPicked by rememberUpdatedState(onPicked)
+    return remember {
+        {
+            val dialog = FileDialog(null as Frame?, "选择图片", FileDialog.LOAD)
+            dialog.file = "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff"
+            dialog.isMultipleMode = true
+            dialog.isVisible = true
+            val directory = dialog.directory
+            val files = dialog.files
+            if (directory != null && files != null) {
+                for (chosen in files) {
+                    runCatching { chosen.readBytes() }.getOrNull()?.let { bytes ->
+                        currentOnPicked(PickedDocument(chosen.name, bytes))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+actual fun rememberDefaultExportDirectory(): String =
+    remember { File(System.getProperty("user.home") ?: ".", "PageLens").absolutePath }

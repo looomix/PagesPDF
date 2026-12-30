@@ -54,6 +54,16 @@ data class EncryptPolicy(
     }
 }
 
+/** 文档中的一条数字签名及其验签结论。 */
+data class SignatureInfo(
+    val fieldName: String,
+    val valid: Boolean,
+    val signer: String,
+    val signedAt: String,
+    val trust: String,
+    val detail: String,
+)
+
 /** 一次已打开的 PDF 文档会话；使用完毕后调用 [close] 释放原生句柄。 */
 class PdfDocument private constructor(val handle: Long) : AutoCloseable {
     val pageCount: Int
@@ -225,6 +235,68 @@ class PdfDocument private constructor(val handle: Long) : AutoCloseable {
     /** 把纸张统一为 [sizeName]（a3/a4/a5/a6/letter/legal），返回新文档；`pages` 为空表示全部页面。 */
     fun withPageSize(pages: List<Int> = emptyList(), sizeName: String = "a4"): PdfDocument =
         PdfDocument(NativeBridge.resizePages(handle, pages.toIntArray(), sizeName))
+
+    /**
+     * 对 [pageIndex] 页应用密文涂黑并返回新文档；区域为 pt，原点位于页面左上角。
+     * 被涂页会被替换为栅格页，涂黑区域内的文字永久不可提取。
+     */
+    fun redacted(
+        pageIndex: Int,
+        x: Float,
+        y: Float,
+        width: Float,
+        height: Float,
+    ): PdfDocument = PdfDocument(
+        NativeBridge.redact(
+            handle,
+            pageIndex,
+            doubleArrayOf(x.toDouble(), y.toDouble(), width.toDouble(), height.toDouble()),
+        ),
+    )
+
+    /** 压缩文档并返回新文档；`mode` 为 lossless（无损）或 raster（栅格化为 JPEG，丢文字层）。 */
+    fun compressed(
+        mode: String,
+        dpi: Double = 150.0,
+        quality: Int = 75,
+    ): PdfDocument = PdfDocument(NativeBridge.compress(handle, mode, dpi, quality))
+
+    /**
+     * 数字签名并返回新文档；`keyBytes` 为 PKCS#8 ECDSA 私钥（PEM 或 DER），`certBytes` 为证书
+     * （PEM 链或 DER）。`claimedTime` 传 0 表示使用当前时间。
+     */
+    fun signed(
+        pageIndex: Int,
+        keyBytes: ByteArray,
+        certBytes: ByteArray,
+        reason: String = "",
+        location: String = "",
+        contact: String = "",
+        claimedTime: Long = 0L,
+    ): PdfDocument = PdfDocument(
+        NativeBridge.sign(handle, pageIndex, keyBytes, certBytes, reason, location, contact, claimedTime),
+    )
+
+    /** 校验文档中的全部数字签名；未签名文档返回空列表。`nowUnix` 传 0 表示使用当前时间。 */
+    fun signatures(
+        nowUnix: Long = 0L,
+        anchorBytes: ByteArray = ByteArray(0),
+    ): List<SignatureInfo> {
+        val payload = NativeBridge.verifySignatures(handle, nowUnix, anchorBytes)
+        if (payload.isBlank()) return emptyList()
+        return payload.split('\u001e').mapNotNull { row ->
+            val parts = row.split('\u001f')
+            if (parts.size < 6) return@mapNotNull null
+            SignatureInfo(
+                fieldName = parts[0],
+                valid = parts[1] == "1",
+                signer = parts[2],
+                signedAt = parts[3],
+                trust = parts[4],
+                detail = parts[5],
+            )
+        }
+    }
 
     /** 当前文档完整字节（包含尚未另存的批注修改）。 */
     fun bytes(): ByteArray = NativeBridge.bytes(handle)

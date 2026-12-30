@@ -12,11 +12,17 @@ description = "页见 PageLens 命令行工具（M0 最小闭环：渲染/提取
 name = "pagelens"
 path = "src/main.rs"
 
+[[bin]]
+name = "pagelens-admin"
+path = "src/bin/pagelens-admin.rs"
+
 [dependencies]
 laminapdf = { workspace = true }
 pagelens-annot = { path = "../pagelens-annot" }
 pagelens-core = { path = "../pagelens-core" }
+pagelens-meta = { path = "../pagelens-meta" }
 pagelens-render = { path = "../pagelens-render" }
+pagelens-security = { path = "../pagelens-security" }
 pagelens-text = { path = "../pagelens-text" }
 pagelens-tools = { path = "../pagelens-tools" }
 

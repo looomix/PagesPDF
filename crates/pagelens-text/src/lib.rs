@@ -30,21 +30,130 @@ pub struct ExtractedDocument {
 }
 
 /// 提取整篇文档文本，并同时给出原文与归一化文本。
+///
+/// 按页读取全部文字层（包含 OCR 双层 PDF 的不可见文字层），页与页之间以空行分隔。
 pub fn extract_text(bytes: &[u8]) -> Result<ExtractedDocument> {
     let document = open_document(bytes)?;
     let page_count = document
         .page_count()
         .map_err(|error| PageLensError::operation(format!("读取页数失败：{error}")))?
         as usize;
-    let extraction = document
-        .extract(&ExtractOptions::new())
-        .map_err(|error| PageLensError::operation(format!("文本提取失败：{error}")))?;
-    let raw_text = extraction.to_text().text;
+    let mut pages = Vec::with_capacity(page_count);
+    for index in 0..page_count {
+        let page_index =
+            u32::try_from(index).map_err(|_| PageLensError::invalid("页码超出可处理范围"))?;
+        let page = document
+            .page_text(page_index, &TextOptions::new())
+            .map_err(|error| PageLensError::operation(format!("文本提取失败：{error}")))?;
+        pages.push(page.lines().join("\n"));
+    }
+    let raw_text = pages.join("\n\n");
     let text = normalize(&raw_text);
     Ok(ExtractedDocument {
         page_count,
         raw_text,
         text,
+    })
+}
+
+/// 单页扫描件判定结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanPageKind {
+    /// 无文字、无图像，近似空白页。
+    Blank,
+    /// 无可见文字（可能带少量印章文字）且以图像为主，需要 OCR。
+    NeedsOcr,
+    /// 已有不可见 OCR 文字层。
+    OcrLayer,
+    /// 有可用文字，但混有图片或部分无法映射的字形。
+    Mixed,
+    /// 正常文字页。
+    Native,
+}
+
+impl ScanPageKind {
+    /// 输出用的稳定名称。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Blank => "blank",
+            Self::NeedsOcr => "needs-ocr",
+            Self::OcrLayer => "ocr-layer",
+            Self::Mixed => "mixed",
+            Self::Native => "native",
+        }
+    }
+}
+
+/// 一页的扫描检测摘要。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScanPageReport {
+    /// 0 起始页索引。
+    pub page_index: usize,
+    /// 页面文字层状态。
+    pub kind: ScanPageKind,
+    /// 可见字符数。
+    pub visible_chars: usize,
+    /// 不可见字符数（已有 OCR 文字层）。
+    pub invisible_chars: usize,
+    /// 图像覆盖页面的比例（0..=1）。
+    pub image_share: f64,
+}
+
+/// 整篇文档的扫描检测报告。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScanReport {
+    /// 逐页检测结果。
+    pub pages: Vec<ScanPageReport>,
+    /// 需要 OCR 的页（0 起始）。
+    pub needs_ocr_pages: Vec<usize>,
+    /// 已带不可见 OCR 文字层的页（0 起始）。
+    pub ocr_layer_pages: Vec<usize>,
+}
+
+impl ScanReport {
+    /// 文档是否包含需要 OCR 的页（打开时可据此提示用户）。
+    pub fn has_scanned_pages(&self) -> bool {
+        !self.needs_ocr_pages.is_empty()
+    }
+}
+
+/// 基于文字层统计与图像覆盖比例检测扫描件（仅读取现有内容，不做 OCR）。
+pub fn scan_report(bytes: &[u8]) -> Result<ScanReport> {
+    let document = open_document(bytes)?;
+    let extraction = document
+        .extract(&ExtractOptions::new())
+        .map_err(|error| PageLensError::operation(format!("扫描检测失败：{error}")))?;
+    let mut pages = Vec::with_capacity(extraction.pages.len());
+    let mut needs_ocr_pages = Vec::new();
+    let mut ocr_layer_pages = Vec::new();
+    for page in &extraction.pages {
+        let layer = page.text_layer;
+        let kind = match layer.status {
+            laminapdf::extract::TextLayerStatus::Empty => ScanPageKind::Blank,
+            laminapdf::extract::TextLayerStatus::NeedsOcr => {
+                needs_ocr_pages.push(page.index);
+                ScanPageKind::NeedsOcr
+            }
+            laminapdf::extract::TextLayerStatus::OcrLayer => {
+                ocr_layer_pages.push(page.index);
+                ScanPageKind::OcrLayer
+            }
+            laminapdf::extract::TextLayerStatus::Mixed => ScanPageKind::Mixed,
+            laminapdf::extract::TextLayerStatus::Native => ScanPageKind::Native,
+            _ => ScanPageKind::Native,
+        };
+        pages.push(ScanPageReport {
+            page_index: page.index,
+            kind,
+            visible_chars: layer.chars,
+            invisible_chars: layer.invisible_chars,
+            image_share: layer.image_share,
+        });
+    }
+    Ok(ScanReport {
+        pages,
+        needs_ocr_pages,
+        ocr_layer_pages,
     })
 }
 

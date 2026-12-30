@@ -851,15 +851,16 @@ pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeMetaWrite<
     keywords: JString<'local>,
     creator: JString<'local>,
 ) -> jlong {
-    let mut read_all = || -> std::result::Result<(String, String, String, String, String), String> {
-        Ok((
-            java_string(&mut env, &title)?,
-            java_string(&mut env, &authors)?,
-            java_string(&mut env, &subject)?,
-            java_string(&mut env, &keywords)?,
-            java_string(&mut env, &creator)?,
-        ))
-    };
+    let mut read_all =
+        || -> std::result::Result<(String, String, String, String, String), String> {
+            Ok((
+                java_string(&mut env, &title)?,
+                java_string(&mut env, &authors)?,
+                java_string(&mut env, &subject)?,
+                java_string(&mut env, &keywords)?,
+                java_string(&mut env, &creator)?,
+            ))
+        };
     let (title, authors, subject, keywords, creator) = match read_all() {
         Ok(values) => values,
         Err(error) => {

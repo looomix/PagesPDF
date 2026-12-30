@@ -9,7 +9,10 @@ rust-version.workspace = true
 description = "页见 PageLens 转换层（M0 骨架，M3 落地导出/图片转 PDF/Office sidecar）"
 
 [dependencies]
+laminapdf = { workspace = true }
 pagelens-core = { path = "../pagelens-core" }
+pagelens-render = { path = "../pagelens-render" }
+pagelens-text = { path = "../pagelens-text" }
 
 [lints]
 workspace = true

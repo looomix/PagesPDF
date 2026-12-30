@@ -16,6 +16,18 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+
+def _force_utf8_console() -> None:
+    """Windows 控制台/CI 默认编码可能不是 UTF-8，避免打印中文时抛 UnicodeEncodeError。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 VERSION = "1.4.4"
 PACKAGE = "rapidocr_onnxruntime"
 MODEL_FILES = [
@@ -96,6 +108,7 @@ def find_wheel_url(version: str) -> str:
 
 
 def main() -> int:
+    _force_utf8_console()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--output",

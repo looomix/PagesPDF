@@ -64,6 +64,48 @@ data class SignatureInfo(
     val detail: String,
 )
 
+/** 单页扫描检测结果。 */
+data class ScanPageInfo(
+    val pageIndex: Int,
+    val kind: String,
+    val visibleChars: Int,
+    val invisibleChars: Int,
+    val imageShare: Float,
+)
+
+/** 文档扫描检测报告。 */
+data class ScanReport(val pages: List<ScanPageInfo>) {
+    /** 需要 OCR 的页（0 起始）。 */
+    val needsOcrPages: List<Int>
+        get() = pages.filter { it.kind == "needs-ocr" }.map { it.pageIndex }
+
+    /** 已带不可见 OCR 文字层的页（0 起始）。 */
+    val ocrLayerPages: List<Int>
+        get() = pages.filter { it.kind == "ocr-layer" }.map { it.pageIndex }
+
+    /** 是否包含需要 OCR 的扫描页。 */
+    val hasScannedPages: Boolean
+        get() = pages.any { it.kind == "needs-ocr" }
+}
+
+/** 一行 OCR 识别结果；包围盒为识别图像像素坐标（左上角原点）。 */
+data class OcrTextLine(
+    val pageIndex: Int,
+    val x0: Float,
+    val y0: Float,
+    val x1: Float,
+    val y1: Float,
+    val confidence: Float,
+    val lowConfidence: Boolean,
+    val text: String,
+)
+
+/** OCR 校对后的一行修改（写回不可见文字层）。 */
+data class OcrCorrection(val pageIndex: Int, val lineIndex: Int, val text: String)
+
+/** 导出到磁盘的一张图片。 */
+data class ExportedImageFile(val path: String, val sizeBytes: Long)
+
 /** 一次已打开的 PDF 文档会话；使用完毕后调用 [close] 释放原生句柄。 */
 class PdfDocument private constructor(val handle: Long) : AutoCloseable {
     val pageCount: Int
@@ -298,6 +340,109 @@ class PdfDocument private constructor(val handle: Long) : AutoCloseable {
         }
     }
 
+    /** 检测扫描页：逐页给出文字层状态与图像覆盖率，供打开时提示是否 OCR。 */
+    fun scanReport(): ScanReport {
+        val payload = NativeBridge.scanReport(handle)
+        if (payload.isBlank()) return ScanReport(emptyList())
+        val pages = payload.lineSequence().mapNotNull { line ->
+            val parts = line.split('\t')
+            if (parts.size < 5) return@mapNotNull null
+            val page = parts[0].toIntOrNull() ?: return@mapNotNull null
+            val visible = parts[2].toIntOrNull() ?: 0
+            val invisible = parts[3].toIntOrNull() ?: 0
+            val share = parts[4].toFloatOrNull() ?: 0f
+            ScanPageInfo(page, parts[1], visible, invisible, share)
+        }.toList()
+        return ScanReport(pages)
+    }
+
+    /** 离线 OCR 指定页（空列表表示全部页）；返回按页、从上到下的文本行。 */
+    fun ocrText(
+        pages: List<Int> = emptyList(),
+        dpi: Double = 300.0,
+        language: String = "zh-cn",
+        threshold: Double = 0.6,
+    ): List<OcrTextLine> {
+        val payload = NativeBridge.ocrText(handle, pages.toIntArray(), dpi, language, threshold)
+        if (payload.isBlank()) return emptyList()
+        return payload.split('\u001e').mapNotNull { record ->
+            val parts = record.split('\u001f')
+            if (parts.size < 8) return@mapNotNull null
+            val page = parts[0].toIntOrNull() ?: return@mapNotNull null
+            OcrTextLine(
+                pageIndex = page,
+                x0 = parts[1].toFloatOrNull() ?: 0f,
+                y0 = parts[2].toFloatOrNull() ?: 0f,
+                x1 = parts[3].toFloatOrNull() ?: 0f,
+                y1 = parts[4].toFloatOrNull() ?: 0f,
+                confidence = parts[5].toFloatOrNull() ?: 0f,
+                lowConfidence = parts[6] == "1",
+                text = parts[7],
+            )
+        }
+    }
+
+    /** 生成双层可搜索 PDF 并返回新文档；原文档外观保持不变，文字层不可见但可搜索复制。 */
+    fun withOcrLayer(
+        pages: List<Int> = emptyList(),
+        dpi: Double = 300.0,
+        language: String = "zh-cn",
+        threshold: Double = 0.6,
+        quality: Int = 80,
+        fontBytes: ByteArray = NativeBridge.systemFontBytes(),
+        corrections: List<OcrCorrection> = emptyList(),
+    ): PdfDocument {
+        val encoded = corrections.joinToString("\u001e") {
+            "${it.pageIndex}\u001f${it.lineIndex}\u001f${it.text.replace('\t', ' ').replace('\r', ' ').replace('\n', ' ')}"
+        }
+        return PdfDocument(
+            NativeBridge.ocrSearchableEdits(
+                handle,
+                pages.toIntArray(),
+                dpi,
+                language,
+                threshold,
+                quality,
+                fontBytes,
+                encoded,
+            ),
+        )
+    }
+
+    /**
+     * 导出指定页为 PNG/JPEG 并写入 `outputDir`；`pages` 为空表示全部页。
+     * 单页输出 `{prefix}.{ext}`，多页输出 `{prefix}-{页码}.{ext}`（页码从 1 开始）。
+     */
+    fun exportImages(
+        pages: List<Int> = emptyList(),
+        format: String = "jpeg",
+        dpi: Double = 150.0,
+        quality: Int = 88,
+        outputDir: String,
+        prefix: String = "page",
+    ): List<ExportedImageFile> {
+        val payload = NativeBridge.exportImages(
+            handle,
+            pages.toIntArray(),
+            format,
+            dpi,
+            quality,
+            outputDir,
+            prefix,
+        )
+        if (payload.isBlank()) return emptyList()
+        return payload.lineSequence().mapNotNull { line ->
+            val separator = line.lastIndexOf('\t')
+            if (separator <= 0) return@mapNotNull null
+            val path = line.substring(0, separator)
+            val size = line.substring(separator + 1).toLongOrNull() ?: 0L
+            ExportedImageFile(path, size)
+        }.toList()
+    }
+
+    /** 导出整篇文本（`format` 为 `txt` 或 `html`）。 */
+    fun exportText(format: String): String = NativeBridge.exportText(handle, format)
+
     /** 当前文档完整字节（包含尚未另存的批注修改）。 */
     fun bytes(): ByteArray = NativeBridge.bytes(handle)
 
@@ -312,5 +457,15 @@ class PdfDocument private constructor(val handle: Long) : AutoCloseable {
 
         fun merge(inputPaths: Array<String>, outputPath: String): Int =
             NativeBridge.merge(inputPaths, outputPath)
+
+        /** 把多张图片字节按顺序合成为 PDF；`paper` 为 `image` 时每页按图片自身尺寸。 */
+        fun imagesToPdf(
+            images: List<ByteArray>,
+            paper: String = "a4",
+            marginMm: Double = 0.0,
+            dpi: Double = 96.0,
+        ): PdfDocument = PdfDocument(
+            NativeBridge.imagesToPdf(images.toTypedArray(), paper, marginMm, dpi),
+        )
     }
 }

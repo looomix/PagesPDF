@@ -139,6 +139,74 @@ class NativeBridgeTest {
     }
 
     @Test
+    fun detectsScansExportsImagesTextAndBuildsImagePdf() {
+        val dir = File(System.getProperty("java.io.tmpdir"), "pagelens-m3-test-${System.nanoTime()}")
+        dir.mkdirs()
+        val doc = PdfDocument.openBytes(miniPdf())
+        try {
+            val report = doc.scanReport()
+            assertEquals(2, report.pages.size)
+            assertTrue(report.pages.all { it.kind == "native" }, "测试 PDF 应识别为文字页")
+            assertTrue(!report.hasScannedPages)
+
+            val jpegDir = File(dir, "jpeg").apply { mkdirs() }
+            val jpegs = doc.exportImages(format = "jpeg", dpi = 96.0, quality = 80, outputDir = jpegDir.absolutePath, prefix = "page")
+            assertEquals(2, jpegs.size)
+            assertTrue(jpegs.all { it.sizeBytes > 100L && File(it.path).isFile })
+            assertTrue(jpegs.all { it.path.endsWith(".jpg") })
+            val single = doc.exportImages(
+                pages = listOf(1),
+                format = "png",
+                dpi = 96.0,
+                outputDir = jpegDir.absolutePath,
+                prefix = "single",
+            )
+            assertEquals(1, single.size)
+            assertTrue(single.first().path.endsWith("single.png"))
+
+            val text = doc.exportText("txt")
+            assertTrue(text.contains("Hello PageLens - Page 1"), text)
+            val html = doc.exportText("html")
+            assertTrue(html.contains("<html", ignoreCase = true), html)
+
+            val images = listOf(doc.render(0, 1.0f), doc.render(1, 1.0f))
+            val imagePdf = PdfDocument.imagesToPdf(images, paper = "a4", marginMm = 5.0, dpi = 96.0)
+            try {
+                assertEquals(2, imagePdf.pageCount)
+                assertTrue(imagePdf.bytes().size > 1000)
+            } finally {
+                imagePdf.close()
+            }
+        } finally {
+            doc.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun recognizesTextAndBuildsSearchablePdf() {
+        val doc = PdfDocument.openBytes(miniPdf())
+        try {
+            val lines = doc.ocrText(pages = listOf(0), dpi = 300.0, language = "zh-cn", threshold = 0.6)
+            assertTrue(lines.isNotEmpty(), "应识别出文字行")
+            assertTrue(lines.any { it.text.contains("Hello", ignoreCase = true) }, lines.joinToString { it.text })
+            val font = NativeBridge.systemFontBytes()
+            assertTrue(font.isNotEmpty(), "测试环境需要系统字体")
+            val searchable = doc.withOcrLayer(pages = listOf(0), dpi = 300.0, quality = 70, fontBytes = font)
+            try {
+                assertEquals(2, searchable.pageCount)
+                val text = searchable.extractText()
+                assertTrue(text.contains("Hello", ignoreCase = true), text)
+                assertTrue(searchable.search("PageLens").isNotEmpty(), "OCR 文字层应可搜索")
+            } finally {
+                searchable.close()
+            }
+        } finally {
+            doc.close()
+        }
+    }
+
+    @Test
     fun rejectsInvalidPdf() {
         var failed = false
         try {

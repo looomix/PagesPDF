@@ -74,6 +74,16 @@ actual fun decodeImageBitmap(bytes: ByteArray): ImageBitmap? =
     runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
 
 @Composable
+actual fun rememberBrandLogo(): ImageBitmap? {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            context.assets.open("app-icon.png").use { decodeImageBitmap(it.readBytes()) }
+        }.getOrNull()
+    }
+}
+
+@Composable
 actual fun rememberSaveDocumentPicker(
     onError: (String) -> Unit,
     onResult: (String?) -> Unit,

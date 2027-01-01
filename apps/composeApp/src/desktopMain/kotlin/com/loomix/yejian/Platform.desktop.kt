@@ -113,6 +113,15 @@ actual fun decodeImageBitmap(bytes: ByteArray): ImageBitmap? =
     runCatching { Image.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
 
 @Composable
+actual fun rememberBrandLogo(): ImageBitmap? = remember {
+    runCatching {
+        val stream = Thread.currentThread().contextClassLoader?.getResourceAsStream("app-icon.png")
+            ?: ClassLoader.getSystemResourceAsStream("app-icon.png")
+        stream?.use { decodeImageBitmap(it.readBytes()) }
+    }.getOrNull()
+}
+
+@Composable
 actual fun rememberSaveDocumentPicker(
     onError: (String) -> Unit,
     onResult: (String?) -> Unit,

@@ -26,6 +26,10 @@ expect fun rememberDocumentPicker(
 /** 将 Rust 内核输出的 PNG 字节解码为 Compose 图像。 */
 expect fun decodeImageBitmap(bytes: ByteArray): ImageBitmap?
 
+/** 读取与桌面快捷方式一致的应用 LOGO；桌面从 classpath、Android 从 assets 读取 app-icon.png。 */
+@Composable
+expect fun rememberBrandLogo(): ImageBitmap?
+
 /**
  * 保存文档：触发函数接收建议文件名与字节内容，由各端调用系统保存对话框写出 PDF。
  * 若用户取消保存，[onResult] 收到 null；写出失败时回调 [onError] 且不调用 [onResult]。

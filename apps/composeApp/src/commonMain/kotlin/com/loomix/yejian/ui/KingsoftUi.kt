@@ -1,9 +1,11 @@
 package com.loomix.yejian.ui
 
 import com.loomix.yejian.AppTooltip
+import com.loomix.yejian.rememberBrandLogo
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -68,6 +70,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -374,9 +377,19 @@ fun PdfIcon(
     }
 }
 
-/** PagesPDF 品牌标识：浅红底 + PDF 三字母，用于空状态、关于窗口与提示图标。 */
+/** PagesPDF 品牌标识：与桌面图标、安装器共用同一张 app-icon.png，保证内外一致。 */
 @Composable
 fun BrandLogo(size: Dp = 28.dp, modifier: Modifier = Modifier) {
+    val logo = rememberBrandLogo()
+    if (logo != null) {
+        Image(
+            bitmap = logo,
+            contentDescription = "PagesPDF",
+            modifier = modifier.size(size),
+            contentScale = ContentScale.Fit,
+        )
+        return
+    }
     val shape = RoundedCornerShape(size * 0.24f)
     Box(
         modifier = modifier
@@ -391,18 +404,11 @@ fun BrandLogo(size: Dp = 28.dp, modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = "PDF",
+            text = "PagesPDF",
             color = BrandDeep,
             fontWeight = FontWeight.Black,
-            fontSize = (size.value * 0.30f).sp,
-            letterSpacing = (-0.6).sp,
+            fontSize = (size.value * 0.15f).sp,
             maxLines = 1,
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .size(size * 0.20f)
-                .background(BrandLine.copy(alpha = 0.55f)),
         )
     }
 }

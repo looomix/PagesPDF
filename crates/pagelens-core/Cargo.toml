@@ -10,3 +10,6 @@ description = "页见 PageLens 核心类型：错误、版本与基础文件操�
 
 [lints]
 workspace = true
+
+[dependencies]
+getrandom = { workspace = true }

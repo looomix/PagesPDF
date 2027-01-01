@@ -4,10 +4,10 @@
 //! 关闭可隐藏的水印；页眉页脚支持 `{page}` `{pages}` `{label}` `{date}` `{file}` 占位符。
 
 use laminapdf::{
-    AnnotFont, ContentId, Document, MarkContent, Op, Opacity, OpenOptions, PdfDate, SaveMode,
-    SaveOptions,
+    AnnotFont, ContentId, Document, MarkContent, Op, Opacity, OpenOptions, PageMark, PdfDate,
+    SaveMode, SaveOptions, Slot,
 };
-use pagelens_core::{PageLensError, Result};
+use pagelens_core::{PageLensError, Result, entropy_seed};
 
 fn open_document(bytes: &[u8]) -> Result<Document> {
     Document::open_bytes(bytes.to_vec(), OpenOptions::new())
@@ -16,7 +16,11 @@ fn open_document(bytes: &[u8]) -> Result<Document> {
 
 fn save_document(doc: &mut Document) -> Result<Vec<u8>> {
     Ok(doc
-        .save(&SaveOptions::new().with_mode(SaveMode::FullRewrite))
+        .save(
+            &SaveOptions::new()
+                .with_mode(SaveMode::FullRewrite)
+                .with_entropy_seed(entropy_seed()?),
+        )
         .map_err(|error| PageLensError::operation(format!("保存 PDF 失败：{error}")))?
         .bytes)
 }
@@ -144,6 +148,232 @@ pub fn text_watermark(
     }
     doc.apply(vec![Op::from(op)])
         .map_err(|error| PageLensError::operation(format!("写入水印失败：{error}")))?;
+    save_document(&mut doc)
+}
+
+/// 在 `pages`（0 起始页号，空表示全部页）上叠加图片水印（JPEG/PNG）。
+///
+/// 图片按整页最大范围等比居中显示；`opacity` 为不透明度（0–1），`angle` 为旋转角度，
+/// `hideable` 表示是否允许读者在图层中关闭。
+pub fn image_watermark(
+    bytes: &[u8],
+    pages: &[usize],
+    image: &[u8],
+    opacity: f64,
+    angle: f64,
+    hideable: bool,
+) -> Result<Vec<u8>> {
+    if image.is_empty() {
+        return Err(PageLensError::invalid("水印图片不能为空"));
+    }
+    if !(0.0..=1.0).contains(&opacity) {
+        return Err(PageLensError::invalid(format!(
+            "水印不透明度需在 0–1 之间：{opacity}"
+        )));
+    }
+    if !(-360.0..=360.0).contains(&angle) {
+        return Err(PageLensError::invalid(format!(
+            "水印角度需在 -360–360 之间：{angle}"
+        )));
+    }
+    let mut doc = open_document(bytes)?;
+    let total = doc
+        .page_count()
+        .map_err(|error| PageLensError::operation(format!("读取页数失败：{error}")))?
+        as usize;
+    let targets: Vec<u32> = if pages.is_empty() {
+        (0..total as u32).collect()
+    } else {
+        for &page in pages {
+            if page >= total {
+                return Err(PageLensError::invalid(format!(
+                    "页码超出范围：{}（共 {total} 页）",
+                    page + 1
+                )));
+            }
+        }
+        pages.iter().map(|&page| page as u32).collect()
+    };
+    let blob = doc.add_blob(image.to_vec());
+    let mark = MarkContent::Image { blob };
+    let modified = now_pdf_date()?;
+    let id = content_id("pagelens-image-watermark")?;
+    let alpha = Opacity::new(opacity)
+        .ok_or_else(|| PageLensError::invalid(format!("无效的不透明度：{opacity}")))?;
+    let mut op = doc
+        .watermark(&targets, id, mark, modified)
+        .map_err(|error| PageLensError::operation(format!("创建图片水印失败：{error}")))?
+        .with_opacity(alpha)
+        .with_angle(angle);
+    if hideable {
+        op = op.hideable();
+    }
+    doc.apply(vec![Op::from(op)])
+        .map_err(|error| PageLensError::operation(format!("写入图片水印失败：{error}")))?;
+    save_document(&mut doc)
+}
+
+/// 删除 `pages`（0 起始页号，空表示全部页）上作为页面标记写入的水印（包括页见写入的文字/图片水印）。
+/// 已经嵌入页面内容流的水印无法通过本接口移除；找不到可删除水印时返回错误。
+pub fn remove_watermarks(bytes: &[u8], pages: &[usize]) -> Result<Vec<u8>> {
+    let mut doc = open_document(bytes)?;
+    let total = doc
+        .page_count()
+        .map_err(|error| PageLensError::operation(format!("读取页数失败：{error}")))?
+        as usize;
+    let targets: Vec<u32> = if pages.is_empty() {
+        (0..total as u32).collect()
+    } else {
+        for &page in pages {
+            if page >= total {
+                return Err(PageLensError::invalid(format!(
+                    "页码超出范围：{}（共 {total} 页）",
+                    page + 1
+                )));
+            }
+        }
+        pages.iter().map(|&page| page as u32).collect()
+    };
+    let mut ops = Vec::new();
+    for &page in &targets {
+        let marks = doc
+            .page_marks(page)
+            .map_err(|error| PageLensError::operation(format!("读取页面标记失败：{error}")))?;
+        let mut seen: Vec<ContentId> = Vec::new();
+        for info in marks {
+            if matches!(info.mark, PageMark::Watermark(_)) && !seen.contains(&info.id) {
+                let delete = doc
+                    .delete_mark(&[page], info.id.clone())
+                    .map_err(|error| PageLensError::operation(format!("创建删除水印操作失败：{error}")))?;
+                seen.push(info.id);
+                ops.push(Op::from(delete));
+            }
+        }
+    }
+    if ops.is_empty() {
+        return Err(PageLensError::invalid("未找到可删除的水印（仅支持页见写入的页面标记水印）"));
+    }
+    doc.apply(ops)
+        .map_err(|error| PageLensError::operation(format!("删除水印失败：{error}")))?;
+    save_document(&mut doc)
+}
+
+/// 写入图片背景（整页铺满、位于内容下方）。`pages` 为空表示全部页；`opacity` 0–1；`hideable` 允许在图层中关闭。
+pub fn image_background(
+    bytes: &[u8],
+    pages: &[usize],
+    image: &[u8],
+    opacity: f64,
+    hideable: bool,
+) -> Result<Vec<u8>> {
+    if image.is_empty() {
+        return Err(PageLensError::invalid("背景图片不能为空"));
+    }
+    if !(0.0..=1.0).contains(&opacity) {
+        return Err(PageLensError::invalid(format!(
+            "背景不透明度需在 0–1 之间：{opacity}"
+        )));
+    }
+    let mut doc = open_document(bytes)?;
+    let total = doc
+        .page_count()
+        .map_err(|error| PageLensError::operation(format!("读取页数失败：{error}")))?
+        as usize;
+    let targets: Vec<u32> = if pages.is_empty() {
+        (0..total as u32).collect()
+    } else {
+        for &page in pages {
+            if page >= total {
+                return Err(PageLensError::invalid(format!(
+                    "页码超出范围：{}（共 {total} 页）",
+                    page + 1
+                )));
+            }
+        }
+        pages.iter().map(|&page| page as u32).collect()
+    };
+    let blob = doc.add_blob(image.to_vec());
+    let mark = MarkContent::Image { blob };
+    let modified = now_pdf_date()?;
+    let id = content_id("pagelens-background")?;
+    let alpha = Opacity::new(opacity)
+        .ok_or_else(|| PageLensError::invalid(format!("无效的不透明度：{opacity}")))?;
+    let mut op = doc
+        .background(&targets, id, mark, modified)
+        .map_err(|error| PageLensError::operation(format!("创建页面背景失败：{error}")))?
+        .with_opacity(alpha);
+    if hideable {
+        op = op.hideable();
+    }
+    doc.apply(vec![Op::from(op)])
+        .map_err(|error| PageLensError::operation(format!("写入页面背景失败：{error}")))?;
+    save_document(&mut doc)
+}
+
+/// 写入页码（Bates 风格连续编号，支持前缀/后缀与位数，按页顺序从 `start` 起递增）。
+/// `slot` 取值：top-left / top-center / top-right / bottom-left / bottom-center / bottom-right。
+/// 含中文前缀或后缀时需提供 `font`。
+#[allow(clippy::too_many_arguments)]
+pub fn page_numbers(
+    bytes: &[u8],
+    pages: &[usize],
+    start: u64,
+    prefix: &str,
+    suffix: &str,
+    digits: u8,
+    slot: &str,
+    size: f64,
+    font: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    if !(1..=12).contains(&digits) {
+        return Err(PageLensError::invalid(format!("页码位数需在 1–12 之间：{digits}")));
+    }
+    if !(1.0..=200.0).contains(&size) {
+        return Err(PageLensError::invalid(format!("页码字号需在 1–200 之间：{size}")));
+    }
+    let slot = match slot.trim().to_ascii_lowercase().as_str() {
+        "top-left" => Slot::TopLeft,
+        "top-center" => Slot::TopCenter,
+        "top-right" => Slot::TopRight,
+        "bottom-left" => Slot::BottomLeft,
+        "bottom-center" | "" => Slot::BottomCenter,
+        "bottom-right" => Slot::BottomRight,
+        other => {
+            return Err(PageLensError::invalid(format!(
+                "不支持的页码位置：{other}（可选 top/bottom 的 left/center/right）"
+            )));
+        }
+    };
+    let mut doc = open_document(bytes)?;
+    let total = doc
+        .page_count()
+        .map_err(|error| PageLensError::operation(format!("读取页数失败：{error}")))?
+        as usize;
+    let targets: Vec<u32> = if pages.is_empty() {
+        (0..total as u32).collect()
+    } else {
+        for &page in pages {
+            if page >= total {
+                return Err(PageLensError::invalid(format!(
+                    "页码超出范围：{}（共 {total} 页）",
+                    page + 1
+                )));
+            }
+        }
+        pages.iter().map(|&page| page as u32).collect()
+    };
+    let modified = now_pdf_date()?;
+    let id = content_id("pagelens-page-number")?;
+    let mut op = doc
+        .bates(&targets, id, start, slot, modified)
+        .map_err(|error| PageLensError::operation(format!("创建页码失败：{error}")))?
+        .with_text(prefix, digits, suffix);
+    if let Some(font_bytes) = font {
+        let fonts = vec![AnnotFont::Font(doc.add_blob(font_bytes.to_vec()))];
+        op = op.with_fonts(fonts, size);
+    }
+    doc.apply(vec![Op::from(op)])
+        .map_err(|error| PageLensError::operation(format!("写入页码失败：{error}")))?;
     save_document(&mut doc)
 }
 
@@ -296,5 +526,28 @@ mod tests {
             )
             .is_err()
         );
+    }
+#[test]
+    fn watermark_can_be_removed_after_writing() {
+        let pdf = sample_pdf(2);
+        let stamped = text_watermark(&pdf, &[], "DRAFT", 48.0, 0.3, 45.0, false, None).unwrap();
+        let cleaned = remove_watermarks(&stamped, &[]).expect("应能删除水印");
+        assert!(cleaned.len() < stamped.len());
+        assert!(remove_watermarks(&cleaned, &[]).is_err());
+    }
+
+    #[test]
+    fn image_watermark_rejects_empty_image() {
+        let pdf = sample_pdf(1);
+        assert!(image_watermark(&pdf, &[], &[], 0.3, 45.0, true).is_err());
+    }
+#[test]
+    fn page_numbers_and_background_round_trip() {
+        let pdf = sample_pdf(3);
+        let numbered = page_numbers(&pdf, &[], 1, "", " / ", 3, "bottom-center", 10.0, None)
+            .expect("页码应成功");
+        assert!(numbered.len() > pdf.len());
+        assert!(page_numbers(&pdf, &[], 1, "", "", 0, "bottom-center", 10.0, None).is_err());
+        assert!(image_background(&pdf, &[], &[], 0.5, true).is_err());
     }
 }

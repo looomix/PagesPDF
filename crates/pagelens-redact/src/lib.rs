@@ -14,7 +14,7 @@ use laminapdf::{
     Document, Image, ImagePages, ImagesOptions, Op, OpenOptions, PageId, ReplacePages, SaveMode,
     SaveOptions, images_to_pdf,
 };
-use pagelens_core::{PageLensError, Result};
+use pagelens_core::{PageLensError, Result, entropy_seed};
 use pagelens_render::render_page_rgba;
 
 /// 涂黑栅格化允许的最小 DPI。
@@ -146,7 +146,11 @@ pub fn redact_page(
     let mut raster_doc = images_to_pdf(&[image], &options)
         .map_err(|error| PageLensError::operation(format!("生成涂黑页图像 PDF 失败：{error}")))?;
     let raster_bytes = raster_doc
-        .save(&SaveOptions::new().with_mode(SaveMode::FullRewrite))
+        .save(
+            &SaveOptions::new()
+                .with_mode(SaveMode::FullRewrite)
+                .with_entropy_seed(entropy_seed()?),
+        )
         .map_err(|error| PageLensError::operation(format!("保存涂黑页失败：{error}")))?
         .bytes;
 
@@ -169,7 +173,11 @@ pub fn redact_page(
     ))])
     .map_err(|error| PageLensError::operation(format!("替换涂黑页失败：{error}")))?;
     let saved = doc
-        .save(&SaveOptions::new().with_mode(SaveMode::FullRewrite))
+        .save(
+            &SaveOptions::new()
+                .with_mode(SaveMode::FullRewrite)
+                .with_entropy_seed(entropy_seed()?),
+        )
         .map_err(|error| PageLensError::operation(format!("保存涂黑结果失败：{error}")))?;
     Ok(saved.bytes)
 }

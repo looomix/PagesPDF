@@ -12,8 +12,8 @@ use jni::objects::{JByteArray, JIntArray, JObject, JObjectArray, JString};
 use jni::sys::{jdouble, jint, jlong, jstring};
 
 use pagelens_convert::{
-    ImageExportOptions, ImageFormat, ImagePageMode, ImageToPdfOptions, export_html, export_pages,
-    export_text, images_to_pdf_bytes,
+    ImageExportOptions, ImageFormat, ImagePageMode, ImageToPdfOptions, export_html,
+    export_long_image, export_pages, export_text, images_to_pdf_bytes,
 };
 use pagelens_core::{PageLensError, Result, read_file, write_atomic};
 use pagelens_ocr::{OcrEngine, OcrLanguage, OcrLineEdit, OcrOptions};
@@ -21,7 +21,7 @@ use pagelens_text::scan_report;
 
 use crate::{
     collect_int_array, collect_string_array, insert_session, java_string, new_java_string,
-    session_bytes, throw_runtime,
+    session_bytes, throw_runtime, unique_output_path,
 };
 
 fn optional_font(env: &mut JNIEnv<'_>, array: &JByteArray<'_>) -> Result<Vec<u8>> {
@@ -460,7 +460,7 @@ pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeExportImag
             } else {
                 format!("{prefix}-{}.{ext}", image.page_index + 1)
             };
-            let path = dir.join(name);
+            let path = unique_output_path(dir, &name);
             write_atomic(&path, &image.bytes)?;
             lines.push(format!("{}\t{}", path.to_string_lossy(), image.bytes.len()));
         }
@@ -625,6 +625,157 @@ pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeImagesToPd
         Err(error) => {
             throw_runtime(&mut env, error.to_string());
             0
+        }
+    }
+}
+
+fn safe_file_stem(prefix: &str, fallback: &str) -> String {
+    let cleaned: String = prefix
+        .trim()
+        .chars()
+        .map(|ch| match ch {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0' => '_',
+            other => other,
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.').to_owned();
+    if cleaned.is_empty() { fallback.to_owned() } else { cleaned }
+}
+
+/// `NativeBridge.nativeExportLongImage(handle, format, dpi, quality, outputDir, prefix): String`
+///
+/// 把整篇文档纵向拼接为一张长图并写入目录，返回 `路径\t字节数`。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeExportLongImage<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    format: JString<'local>,
+    dpi: jint,
+    quality: jint,
+    output_dir: JString<'local>,
+    prefix: JString<'local>,
+) -> jstring {
+    let format = match java_string(&mut env, &format) {
+        Ok(value) => value,
+        Err(error) => {
+            throw_runtime(&mut env, error);
+            return std::ptr::null_mut();
+        }
+    };
+    let output_dir = match java_string(&mut env, &output_dir) {
+        Ok(value) => value,
+        Err(error) => {
+            throw_runtime(&mut env, error);
+            return std::ptr::null_mut();
+        }
+    };
+    let prefix = match java_string(&mut env, &prefix) {
+        Ok(value) => value,
+        Err(error) => {
+            throw_runtime(&mut env, error);
+            return std::ptr::null_mut();
+        }
+    };
+    let result = (|| -> Result<String> {
+        let image_format = match format.trim().to_ascii_lowercase().as_str() {
+            "png" => ImageFormat::Png,
+            "jpg" | "jpeg" => ImageFormat::Jpeg,
+            other => return Err(PageLensError::invalid(format!("未知长图格式：{other}"))),
+        };
+        let options = ImageExportOptions {
+            format: image_format,
+            dpi: u32::try_from(dpi).map_err(|_| PageLensError::invalid("导出 DPI 无效"))?,
+            jpeg_quality: u8::try_from(quality).map_err(|_| PageLensError::invalid("JPEG 质量无效"))?,
+        };
+        options.validate()?;
+        let bytes = session_bytes(handle)?;
+        let image = export_long_image(&bytes, &[], &options)?;
+        let directory = Path::new(output_dir.trim());
+        if directory.as_os_str().is_empty() {
+            return Err(PageLensError::invalid("请选择保存目录"));
+        }
+        std::fs::create_dir_all(directory)
+            .map_err(|error| PageLensError::io(directory, error))?;
+        let extension = match image_format {
+            ImageFormat::Png => "png",
+            ImageFormat::Jpeg => "jpg",
+        };
+        let stem = safe_file_stem(&prefix, "pagelens-long");
+        let path = unique_output_path(directory, &format!("{stem}-长图.{extension}"));
+        write_atomic(&path, &image)?;
+        Ok(format!("{}\t{}", path.display(), image.len()))
+    })();
+    match result {
+        Ok(text) => new_java_string(&mut env, &text),
+        Err(error) => {
+            throw_runtime(&mut env, error.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// `NativeBridge.nativeExportTextFile(handle, format, outputDir, prefix): String`
+///
+/// 导出整篇文本 / HTML 到目录，返回 `路径\t字节数`。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeExportTextFile<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    format: JString<'local>,
+    output_dir: JString<'local>,
+    prefix: JString<'local>,
+) -> jstring {
+    let format = match java_string(&mut env, &format) {
+        Ok(value) => value,
+        Err(error) => {
+            throw_runtime(&mut env, error);
+            return std::ptr::null_mut();
+        }
+    };
+    let output_dir = match java_string(&mut env, &output_dir) {
+        Ok(value) => value,
+        Err(error) => {
+            throw_runtime(&mut env, error);
+            return std::ptr::null_mut();
+        }
+    };
+    let prefix = match java_string(&mut env, &prefix) {
+        Ok(value) => value,
+        Err(error) => {
+            throw_runtime(&mut env, error);
+            return std::ptr::null_mut();
+        }
+    };
+    let result = (|| -> Result<String> {
+        let (text, extension) = match format.trim().to_ascii_lowercase().as_str() {
+            "txt" | "text" => {
+                let bytes = session_bytes(handle)?;
+                (export_text(&bytes)?, "txt")
+            }
+            "html" | "htm" => {
+                let bytes = session_bytes(handle)?;
+                (export_html(&bytes)?, "html")
+            }
+            other => return Err(PageLensError::invalid(format!("未知文本格式：{other}"))),
+        };
+        let directory = Path::new(output_dir.trim());
+        if directory.as_os_str().is_empty() {
+            return Err(PageLensError::invalid("请选择保存目录"));
+        }
+        std::fs::create_dir_all(directory)
+            .map_err(|error| PageLensError::io(directory, error))?;
+        let stem = safe_file_stem(&prefix, "pagelens");
+        let path = unique_output_path(directory, &format!("{stem}.{extension}"));
+        write_atomic(&path, text.as_bytes())?;
+        Ok(format!("{}\t{}", path.display(), text.len()))
+    })();
+    match result {
+        Ok(text) => new_java_string(&mut env, &text),
+        Err(error) => {
+            throw_runtime(&mut env, error.to_string());
+            std::ptr::null_mut()
         }
     }
 }

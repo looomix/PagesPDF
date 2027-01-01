@@ -12,7 +12,7 @@ use laminapdf::{
     Document, Image, ImagePages, ImagesOptions, OpenOptions, Renumber, SaveMode, SaveOptions,
     XrefKind, images_to_pdf,
 };
-use pagelens_core::{PageLensError, Result};
+use pagelens_core::{PageLensError, Result, entropy_seed};
 use pagelens_render::{MAX_SCALE, MIN_SCALE, render_page_rgba};
 
 /// 栅格化压缩允许的最小 DPI。
@@ -39,7 +39,8 @@ pub fn compress_lossless(bytes: &[u8]) -> Result<Vec<u8>> {
             &SaveOptions::new()
                 .with_mode(SaveMode::FullRewrite)
                 .with_renumber(Renumber::Compact)
-                .with_xref(XrefKind::Stream),
+                .with_xref(XrefKind::Stream)
+                .with_entropy_seed(entropy_seed()?),
         )
         .map_err(|error| PageLensError::operation(format!("无损压缩失败：{error}")))?;
     Ok(if saved.bytes.len() < bytes.len() {
@@ -53,6 +54,11 @@ pub fn compress_lossless(bytes: &[u8]) -> Result<Vec<u8>> {
 ///
 /// 输出页尺寸与原始可见页面尺寸一致；文字层会被移除，无法搜索与复制原文。
 pub fn compress_raster(bytes: &[u8], dpi: f32, quality: u8) -> Result<Vec<u8>> {
+    rasterize_pdf(bytes, dpi, quality, "color")
+}
+
+/// 栅格化并支持 `color` / `gray` / `bw` 输出模式。
+pub fn rasterize_pdf(bytes: &[u8], dpi: f32, quality: u8, mode: &str) -> Result<Vec<u8>> {
     if !dpi.is_finite() || !(MIN_DPI..=MAX_DPI).contains(&dpi) {
         return Err(PageLensError::invalid(format!(
             "压缩 DPI 必须在 {MIN_DPI}–{MAX_DPI} 之间，收到：{dpi}"
@@ -67,6 +73,13 @@ pub fn compress_raster(bytes: &[u8], dpi: f32, quality: u8) -> Result<Vec<u8>> {
     if !(MIN_SCALE..=MAX_SCALE).contains(&scale) {
         return Err(PageLensError::invalid(format!("压缩缩放倍率越界：{scale}")));
     }
+    let normalized = mode.trim().to_ascii_lowercase();
+    let mode_kind = match normalized.as_str() {
+        "" | "color" | "rgb" => 0,
+        "gray" | "grayscale" => 1,
+        "bw" | "mono" | "black" | "blackwhite" => 2,
+        other => return Err(PageLensError::invalid(format!("不支持的栅格模式：{other}"))),
+    };
 
     let page_count = pagelens_render::page_count(bytes)?;
     if page_count == 0 {
@@ -86,15 +99,34 @@ pub fn compress_raster(bytes: &[u8], dpi: f32, quality: u8) -> Result<Vec<u8>> {
             .map_err(|_| PageLensError::operation("压缩：页面像素宽度超出 JPEG 上限"))?;
         let height = u16::try_from(rendered.height)
             .map_err(|_| PageLensError::operation("压缩：页面像素高度超出 JPEG 上限"))?;
-        let mut rgb = Vec::with_capacity(pixels as usize * 3);
-        let (pixels_rgba, _) = rendered.rgba.as_chunks::<4>();
-        for chunk in pixels_rgba {
-            rgb.extend_from_slice(&chunk[..3]);
-        }
         let mut jpeg = Vec::new();
-        Encoder::new(&mut jpeg, quality)
-            .encode(&rgb, width, height, ColorType::Rgb)
-            .map_err(|error| PageLensError::operation(format!("JPEG 编码失败：{error}")))?;
+        let (pixels_rgba, _) = rendered.rgba.as_chunks::<4>();
+        if mode_kind == 0 {
+            let mut rgb = Vec::with_capacity(pixels as usize * 3);
+            for chunk in pixels_rgba {
+                rgb.extend_from_slice(&chunk[..3]);
+            }
+            Encoder::new(&mut jpeg, quality)
+                .encode(&rgb, width, height, ColorType::Rgb)
+                .map_err(|error| PageLensError::operation(format!("JPEG 编码失败：{error}")))?;
+        } else {
+            let mut luma = Vec::with_capacity(pixels as usize);
+            for chunk in pixels_rgba {
+                let r = f32::from(chunk[0]);
+                let g = f32::from(chunk[1]);
+                let b = f32::from(chunk[2]);
+                let value = if mode_kind == 2 {
+                    let gray = 0.299 * r + 0.587 * g + 0.114 * b;
+                    if gray >= 160.0 { 255u8 } else { 0u8 }
+                } else {
+                    (0.299 * r + 0.587 * g + 0.114 * b).round().clamp(0.0, 255.0) as u8
+                };
+                luma.push(value);
+            }
+            Encoder::new(&mut jpeg, quality)
+                .encode(&luma, width, height, ColorType::Luma)
+                .map_err(|error| PageLensError::operation(format!("JPEG 编码失败：{error}")))?;
+        }
         let image = Image::jpeg(jpeg)
             .map_err(|error| PageLensError::operation(format!("封装 JPEG 失败：{error}")))?;
         images.push(image);
@@ -106,7 +138,11 @@ pub fn compress_raster(bytes: &[u8], dpi: f32, quality: u8) -> Result<Vec<u8>> {
     let mut doc = images_to_pdf(&images, &options)
         .map_err(|error| PageLensError::operation(format!("生成压缩 PDF 失败：{error}")))?;
     let saved = doc
-        .save(&SaveOptions::new().with_mode(SaveMode::FullRewrite))
+        .save(
+            &SaveOptions::new()
+                .with_mode(SaveMode::FullRewrite)
+                .with_entropy_seed(entropy_seed()?),
+        )
         .map_err(|error| PageLensError::operation(format!("保存压缩 PDF 失败：{error}")))?;
     Ok(saved.bytes)
 }

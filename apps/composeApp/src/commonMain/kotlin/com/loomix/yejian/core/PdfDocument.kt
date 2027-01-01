@@ -18,7 +18,14 @@ data class AnnotationItem(
     val x1: Float,
     val y1: Float,
     val contents: String,
-)
+    val id: String = "",
+    val flags: Int = 0,
+    val state: String = "",
+    val replyTo: String = "",
+) {
+    /** 是否被隐藏（Hidden 或 NoView 标志）。 */
+    val hidden: Boolean get() = (flags and 0x22) != 0
+}
 
 /** 文档属性（元数据）。 */
 data class DocumentMeta(
@@ -53,6 +60,13 @@ data class EncryptPolicy(
         return mask
     }
 }
+
+/** 待写入的加密设置：当前预览保持可编辑，另存为时按此设置生成加密 PDF。 */
+data class EncryptionRequest(
+    val userPassword: String,
+    val ownerPassword: String,
+    val policy: EncryptPolicy = EncryptPolicy(),
+)
 
 /** 文档中的一条数字签名及其验签结论。 */
 data class SignatureInfo(
@@ -111,6 +125,18 @@ class PdfDocument private constructor(val handle: Long) : AutoCloseable {
     val pageCount: Int
         get() = NativeBridge.pageCount(handle)
 
+    /** 各页显示尺寸（宽、高 pt，已包含页面旋转）。 */
+    fun pageSizes(): List<Pair<Float, Float>> {
+        val payload = NativeBridge.pageSizes(handle)
+        if (payload.isBlank()) return emptyList()
+        return payload.lineSequence().mapNotNull { line ->
+            val parts = line.split('\t')
+            val width = parts.getOrNull(0)?.toFloatOrNull() ?: return@mapNotNull null
+            val height = parts.getOrNull(1)?.toFloatOrNull() ?: return@mapNotNull null
+            if (width > 0f && height > 0f) width to height else null
+        }.toList()
+    }
+
     fun render(pageIndex: Int, scale: Float): ByteArray =
         NativeBridge.renderPagePng(handle, pageIndex, scale)
 
@@ -156,12 +182,24 @@ class PdfDocument private constructor(val handle: Long) : AutoCloseable {
         val payload = NativeBridge.listAnnotations(handle)
         if (payload.isBlank()) return emptyList()
         return payload.lineSequence().mapNotNull { line ->
-            val parts = line.split('\t', limit = 4)
-            if (parts.size < 4) return@mapNotNull null
+            val parts = line.split('\t', limit = 8)
+            if (parts.size < 8) return@mapNotNull null
             val page = parts[0].toIntOrNull() ?: return@mapNotNull null
             val box = parts[2].split(',').mapNotNull { it.toFloatOrNull() }
             if (box.size != 4) return@mapNotNull null
-            AnnotationItem(page, parts[1], box[0], box[1], box[2], box[3], parts[3])
+            AnnotationItem(
+                pageIndex = page,
+                subtype = parts[1],
+                x0 = box[0],
+                y0 = box[1],
+                x1 = box[2],
+                y1 = box[3],
+                contents = parts[7],
+                id = parts[3],
+                flags = parts[4].toIntOrNull() ?: 0,
+                state = parts[5],
+                replyTo = parts[6],
+            )
         }.toList()
     }
 
@@ -178,6 +216,75 @@ class PdfDocument private constructor(val handle: Long) : AutoCloseable {
         NativeBridge.addAnnotation(handle, pageIndex, kind, x0, y0, x1, y1, comment),
     )
 
+    /** 裁剪指定页（0 起始）四边边距（mm）并返回新文档。 */
+    fun cropped(
+        pages: List<Int>,
+        topMm: Double,
+        rightMm: Double,
+        bottomMm: Double,
+        leftMm: Double,
+    ): PdfDocument = PdfDocument(
+        NativeBridge.cropPages(handle, pages.toIntArray(), topMm, rightMm, bottomMm, leftMm),
+    )
+
+    /** 在指定页放置图片签名并返回新文档。 */
+    fun withImageSignature(
+        pageIndex: Int,
+        imageBytes: ByteArray,
+        widthMm: Double = 50.0,
+        heightMm: Double = 18.0,
+        anchor: String = "bottom-right",
+        marginMm: Double = 15.0,
+    ): PdfDocument = PdfDocument(
+        NativeBridge.imageSignature(handle, pageIndex, imageBytes, widthMm, heightMm, anchor, marginMm),
+    )
+
+    /** 写入矢量手写签名并返回新文档；`strokes` 为归一化坐标笔画（每行一笔，`x,y x,y`）。 */
+    fun withInkSignature(
+        pageIndex: Int,
+        strokes: String,
+        widthMm: Double = 50.0,
+        heightMm: Double = 18.0,
+        anchor: String = "bottom-right",
+        marginMm: Double = 15.0,
+        red: Double = 0.06,
+        green: Double = 0.06,
+        blue: Double = 0.12,
+        lineWidth: Double = 1.6,
+    ): PdfDocument = PdfDocument(
+        NativeBridge.inkSignature(
+            handle, pageIndex, strokes, widthMm, heightMm, anchor, marginMm, red, green, blue, lineWidth,
+        ),
+    )
+
+    /** 导出整篇文档为纵向长图，返回 `路径\t字节数`。 */
+    fun exportLongImage(
+        format: String,
+        dpi: Int,
+        quality: Int,
+        outputDir: String,
+        prefix: String,
+    ): String = NativeBridge.exportLongImage(handle, format, dpi, quality, outputDir, prefix)
+
+    /** 导出文本/HTML 文件到目录，返回 `路径\t字节数`。 */
+    fun exportTextFile(format: String, outputDir: String, prefix: String): String =
+        NativeBridge.exportTextFile(handle, format, outputDir, prefix)
+
+    /** 回复一条批注并返回新文档。 */
+    fun withAnnotationReply(id: String, contents: String, author: String = "PagesPDF 用户"): PdfDocument =
+        PdfDocument(NativeBridge.replyAnnotation(handle, id, contents, author))
+
+    /** 设置批注审阅状态并返回新文档。 */
+    fun withAnnotationState(id: String, state: String, author: String = "PagesPDF 用户"): PdfDocument =
+        PdfDocument(NativeBridge.setAnnotationState(handle, id, state, author))
+
+    /** 显示或隐藏批注并返回新文档。 */
+    fun withAnnotationVisibility(id: String, visible: Boolean): PdfDocument =
+        PdfDocument(NativeBridge.setAnnotationVisibility(handle, id, visible))
+
+    /** 删除一条批注并返回新文档。 */
+    fun withoutAnnotation(id: String): PdfDocument =
+        PdfDocument(NativeBridge.deleteAnnotation(handle, id))
     /** 旋转指定页（0 起始，角度为 90 的倍数），返回新文档；原文档保持不变。 */
     fun rotated(pages: List<Int>, degrees: Int): PdfDocument =
         PdfDocument(NativeBridge.organise(handle, "rotate", pages.toIntArray(), degrees, 0, ""))
@@ -256,6 +363,67 @@ class PdfDocument private constructor(val handle: Long) : AutoCloseable {
         NativeBridge.watermark(handle, pages.toIntArray(), text, size, opacity, angle, hideable, fontBytes),
     )
 
+    /** 叠加图片水印（JPEG/PNG 字节）并返回新文档；`pages` 为空表示全部页面。 */
+    fun withImageWatermark(
+        imageBytes: ByteArray,
+        pages: List<Int> = emptyList(),
+        opacity: Double = 0.25,
+        angle: Double = 0.0,
+        hideable: Boolean = true,
+    ): PdfDocument = PdfDocument(
+        NativeBridge.imageWatermark(handle, pages.toIntArray(), imageBytes, opacity, angle, hideable),
+    )
+
+    /** 把源 PDF 的页面插入到第 [at] 页之前（0 起始；`at == pageCount` 表示末尾），返回新文档。 */
+    fun withInsertedPages(
+        sourceBytes: ByteArray,
+        at: Int,
+        sourcePages: List<Int> = emptyList(),
+    ): PdfDocument = PdfDocument(
+        NativeBridge.insertPdfPages(handle, at, sourceBytes, sourcePages.toIntArray()),
+    )
+
+    /** 用源 PDF 的页面按顺序替换 [targets] 页，返回新文档。 */
+    fun withReplacedPages(
+        targets: List<Int>,
+        sourceBytes: ByteArray,
+        sourcePages: List<Int> = emptyList(),
+    ): PdfDocument = PdfDocument(
+        NativeBridge.replacePdfPages(handle, targets.toIntArray(), sourceBytes, sourcePages.toIntArray()),
+    )
+    /** 提取指定页（空表示全部页）中嵌入的图片到 [outputDir]，返回每行 文件名\\t字节数。 */
+    fun extractImages(pages: List<Int> = emptyList(), outputDir: String): String =
+        NativeBridge.extractImages(handle, pages.toIntArray(), outputDir)
+
+    /** 写入图片背景（整页铺满、位于内容下方）并返回新文档；`pages` 为空表示全部页。 */
+    fun withImageBackground(
+        imageBytes: ByteArray,
+        pages: List<Int> = emptyList(),
+        opacity: Double = 1.0,
+        hideable: Boolean = true,
+    ): PdfDocument = PdfDocument(
+        NativeBridge.imageBackground(handle, pages.toIntArray(), imageBytes, opacity, hideable),
+    )
+
+    /** 写入连续页码并返回新文档；`slot` 为 top/bottom 与 left/center/right 的组合，如 `bottom-center`。 */
+    fun withPageNumbers(
+        pages: List<Int> = emptyList(),
+        start: Long = 1L,
+        prefix: String = "",
+        suffix: String = "",
+        digits: Int = 1,
+        slot: String = "bottom-center",
+        size: Double = 10.0,
+        fontBytes: ByteArray = NativeBridge.systemFontBytes(),
+    ): PdfDocument = PdfDocument(
+        NativeBridge.pageNumbers(handle, pages.toIntArray(), start, prefix, suffix, digits, slot, size, fontBytes),
+    )
+    /** 解除密码保护并返回未加密的新文档；需提供打开密码或所有者密码。 */
+    fun decrypted(password: String): PdfDocument = PdfDocument(NativeBridge.decrypt(handle, password))
+
+    /** 删除页面标记水印并返回新文档；`pages` 为空表示全部页面。 */
+    fun withoutWatermark(pages: List<Int> = emptyList()): PdfDocument =
+        PdfDocument(NativeBridge.removeWatermark(handle, pages.toIntArray()))
     /**
      * 写入页眉页脚并返回新文档。`slots` 依次为顶部左/中/右、底部左/中/右（可用 `{page}` `{pages}`
      * `{label}` `{date}` `{file}` 占位符）；`pages` 为空表示全部页面。
@@ -295,6 +463,23 @@ class PdfDocument private constructor(val handle: Long) : AutoCloseable {
             doubleArrayOf(x.toDouble(), y.toDouble(), width.toDouble(), height.toDouble()),
         ),
     )
+
+    /**
+     * 对 [pageIndex] 页一次应用多个密文涂黑区域并返回新文档；每个区域为 `[x, y, width, height]`（pt，原点在左上角）。
+     * 整页只栅格化一次，区域内文字永久不可提取。
+     */
+    fun redactedRects(pageIndex: Int, rects: List<FloatArray>): PdfDocument {
+        require(rects.isNotEmpty()) { "至少需要一个涂黑区域" }
+        val flat = DoubleArray(rects.size * 4)
+        rects.forEachIndexed { index, rect ->
+            require(rect.size == 4) { "涂黑区域需要 x、y、宽、高四个值" }
+            flat[index * 4] = rect[0].toDouble()
+            flat[index * 4 + 1] = rect[1].toDouble()
+            flat[index * 4 + 2] = rect[2].toDouble()
+            flat[index * 4 + 3] = rect[3].toDouble()
+        }
+        return PdfDocument(NativeBridge.redact(handle, pageIndex, flat))
+    }
 
     /** 压缩文档并返回新文档；`mode` 为 lossless（无损）或 raster（栅格化为 JPEG，丢文字层）。 */
     fun compressed(
@@ -444,6 +629,135 @@ class PdfDocument private constructor(val handle: Long) : AutoCloseable {
     fun exportText(format: String): String = NativeBridge.exportText(handle, format)
 
     /** 当前文档完整字节（包含尚未另存的批注修改）。 */
+    // ===== 第二批：表单 / 插入内容 / 原生文本编辑 =====
+    /** 交互表单字段，每行 `id\tname\tkind\tvalue\toptions\tpage\tx0\ty0\tx1\ty1`（坐标为 pt，左下原点）。 */
+    fun formFields(): String = NativeBridge.formFields(handle)
+
+    /** 按表单数据 JSON（`{"fields":{"字段名":值}}`）填写并返回新文档。 */
+    fun filledForm(json: String): PdfDocument = PdfDocument(NativeBridge.fillForm(handle, json))
+
+    /** 新建交互表单域并返回新文档；options 用换行分隔。 */
+    fun withCreatedField(
+        name: String,
+        kind: String,
+        pageIndex: Int,
+        widthMm: Double,
+        heightMm: Double,
+        anchor: String = "top-left",
+        marginMm: Double = 20.0,
+        options: String = "",
+        defaultValue: String = "",
+        fontSize: Double = 12.0,
+    ): PdfDocument = PdfDocument(
+        NativeBridge.createFormField(handle, name, kind, pageIndex, widthMm, heightMm, anchor, marginMm, options, defaultValue, fontSize),
+    )
+
+    /** 在页面锚点处插入文本框并返回新文档。 */
+    fun withInsertedTextBox(
+        pageIndex: Int,
+        text: String,
+        widthMm: Double,
+        heightMm: Double,
+        anchor: String = "top-left",
+        marginMm: Double = 20.0,
+        fontSize: Double = 14.0,
+        red: Double = 0.1,
+        green: Double = 0.1,
+        blue: Double = 0.1,
+        align: String = "left",
+        fontBytes: ByteArray = NativeBridge.systemFontBytes(),
+    ): PdfDocument = PdfDocument(
+        NativeBridge.insertTextBox(handle, pageIndex, text, widthMm, heightMm, anchor, marginMm, fontSize, red, green, blue, align, fontBytes),
+    )
+
+    /** 在页面锚点处插入图片并返回新文档。 */
+    fun withInsertedImage(
+        pageIndex: Int,
+        imageBytes: ByteArray,
+        widthMm: Double,
+        heightMm: Double,
+        anchor: String = "center",
+        marginMm: Double = 20.0,
+    ): PdfDocument = PdfDocument(
+        NativeBridge.insertImage(handle, pageIndex, widthMm, heightMm, anchor, marginMm, imageBytes),
+    )
+
+    /** 在页面锚点处插入矢量形状并返回新文档；shape 为 rect / rounded / ellipse / line。 */
+    fun withInsertedShape(
+        pageIndex: Int,
+        shape: String,
+        widthMm: Double,
+        heightMm: Double,
+        anchor: String = "center",
+        marginMm: Double = 20.0,
+        red: Double = 0.8,
+        green: Double = 0.16,
+        blue: Double = 0.18,
+        strokeWidth: Double = 2.0,
+        filled: Boolean = true,
+    ): PdfDocument = PdfDocument(
+        NativeBridge.insertShape(handle, pageIndex, shape, widthMm, heightMm, anchor, marginMm, red, green, blue, strokeWidth, filled),
+    )
+
+    /** 在页面锚点处添加链接并返回新文档；linkKind 为 uri 或 page（目标为 1 起始页码）。 */
+    fun withInsertedLink(
+        pageIndex: Int,
+        widthMm: Double,
+        heightMm: Double,
+        anchor: String = "top-left",
+        marginMm: Double = 20.0,
+        linkKind: String = "uri",
+        target: String,
+    ): PdfDocument = PdfDocument(
+        NativeBridge.insertLink(handle, pageIndex, widthMm, heightMm, anchor, marginMm, linkKind, target),
+    )
+
+    /** 页面上的已添加内容对象（文本框、图片、形状、签名等），每行 `id\tx0\ty0\tx1\ty1`。 */
+    fun addedObjects(pageIndex: Int): String = NativeBridge.addedObjects(handle, pageIndex)
+
+    /** 删除指定 ID 的已添加内容对象并返回新文档。 */
+    fun withoutAdded(pageIndex: Int, id: String): PdfDocument =
+        PdfDocument(NativeBridge.deleteAdded(handle, pageIndex, id))
+
+    /** 移动/缩放已添加对象到新的页面范围（mm，左上原点）并返回新文档。 */
+    fun withMovedAdded(pageIndex: Int, id: String, x0Mm: Double, y0Mm: Double, x1Mm: Double, y1Mm: Double): PdfDocument =
+        PdfDocument(NativeBridge.moveAdded(handle, pageIndex, id, x0Mm, y0Mm, x1Mm, y1Mm))
+
+    /** 文档书签：每行 `id\t深度\t目标页(1 起始或 0)\t标题`。 */
+    fun outlineItems(): String = NativeBridge.outlineItems(handle)
+
+    /** 在指定页（0 起始）添加书签并返回新文档。 */
+    fun withAddedBookmark(title: String, pageIndex: Int): PdfDocument =
+        PdfDocument(NativeBridge.addBookmark(handle, title, pageIndex))
+
+    /** 重命名书签并返回新文档。 */
+    fun withRenamedBookmark(id: String, title: String): PdfDocument =
+        PdfDocument(NativeBridge.renameBookmark(handle, id, title))
+
+    /** 删除书签并返回新文档。 */
+    fun withDeletedBookmark(id: String): PdfDocument =
+        PdfDocument(NativeBridge.deleteBookmark(handle, id))
+
+    /** 原生文本片段，每行 `index\ttext\tfont\tsize\tx0\ty0\tx1\ty1\teditable`。 */
+    fun textRuns(pageIndex: Int): String = NativeBridge.textRuns(handle, pageIndex)
+
+    /** 原生文本编辑：改写指定文本片段并返回新文档。 */
+    fun withEditedTextRun(pageIndex: Int, runIndex: Int, newText: String): PdfDocument =
+        PdfDocument(NativeBridge.editTextRun(handle, pageIndex, runIndex, newText))
+    /** P1/P2 高级查询（对象树、附件、表单字段、图层等）。 */
+    fun advQuery(op: String, arg: String = ""): String = NativeBridge.advQuery(handle, op, arg)
+
+    /** P1/P2 高级文档操作，返回新文档句柄。 */
+    fun advTool(op: String, arg: String = ""): PdfDocument =
+        PdfDocument(NativeBridge.advTool(handle, op, arg))
+
+    /** P1/P2 需要外部文件字节的高级操作（添加附件、导入 FDF、插入图片/条码等）。 */
+    fun advBlob(op: String, arg: String, data: ByteArray): PdfDocument =
+        PdfDocument(NativeBridge.advBlob(handle, op, arg, data))
+
+    /** P1/P2 二进制导出（读取附件、导出 FDF 等）。 */
+    fun advBytes(op: String, arg: String = ""): ByteArray = NativeBridge.advBytes(handle, op, arg)
+
     fun bytes(): ByteArray = NativeBridge.bytes(handle)
 
     override fun close() {
@@ -455,8 +769,20 @@ class PdfDocument private constructor(val handle: Long) : AutoCloseable {
 
         fun openBytes(bytes: ByteArray): PdfDocument = PdfDocument(NativeBridge.openBytes(bytes))
 
+        /** 用打开密码解密后打开本地文件。 */
+        fun openPathWithPassword(path: String, password: String): PdfDocument =
+            PdfDocument(NativeBridge.openPathWithPassword(path, password))
+
+        /** 用打开密码解密后打开内存中的 PDF。 */
+        fun openBytesWithPassword(bytes: ByteArray, password: String): PdfDocument =
+            PdfDocument(NativeBridge.openBytesWithPassword(bytes, password))
+
         fun merge(inputPaths: Array<String>, outputPath: String): Int =
             NativeBridge.merge(inputPaths, outputPath)
+
+        /** 合并多个内存中的 PDF，按列表顺序生成新文档。 */
+        fun mergeDocuments(inputs: List<ByteArray>): PdfDocument =
+            openBytes(NativeBridge.mergeBytes(inputs.toTypedArray()))
 
         /** 把多张图片字节按顺序合成为 PDF；`paper` 为 `image` 时每页按图片自身尺寸。 */
         fun imagesToPdf(

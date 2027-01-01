@@ -6,8 +6,9 @@
 
 use std::io::Cursor;
 
-use laminapdf::{Image, ImagePages, ImagesOptions, PageSize, Pt, SaveOptions, images_to_pdf};
-use pagelens_core::{PageLensError, Result};
+use laminapdf::extract::ImageOptions;
+use laminapdf::{Document, Image, ImagePages, ImagesOptions, OpenOptions, PageSize, Pt, SaveOptions, images_to_pdf};
+use pagelens_core::{PageLensError, Result, entropy_seed};
 use pagelens_render::{page_count, render_page_png, render_page_rgba};
 use pagelens_text::{extract_text, page_lines};
 
@@ -85,6 +86,44 @@ fn ensure_page(bytes: &[u8], page_index: usize) -> Result<usize> {
     Ok(total)
 }
 
+/// 提取出的嵌入图片。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedImage {
+    /// 所在页（0 起始）。
+    pub page_index: usize,
+    /// 建议文件名（如 `page_01_img_01.png`）。
+    pub file_name: String,
+    /// 图片文件字节（JPEG 原样、其他解码为 PNG）。
+    pub bytes: Vec<u8>,
+}
+
+/// 提取指定页（0 起始，空表示全部页）中页面实际绘制的嵌入图片。
+pub fn extract_embedded_images(bytes: &[u8], pages: &[usize]) -> Result<Vec<EmbeddedImage>> {
+    let doc = Document::open_bytes(bytes.to_vec(), OpenOptions::new())
+        .map_err(|error| PageLensError::operation(format!("无法打开 PDF：{error}")))?;
+    let mut options = ImageOptions::default();
+    if !pages.is_empty() {
+        options.pages = Some(pages.to_vec());
+    }
+    let extracted = doc
+        .extract_images(&options)
+        .map_err(|error| PageLensError::operation(format!("提取嵌入图片失败：{error}")))?;
+    let mut out = Vec::with_capacity(extracted.images.len());
+    for (index, image) in extracted.images.into_iter().enumerate() {
+        let file_name = format!(
+            "page_{:02}_img_{:02}.{}",
+            image.page + 1,
+            index + 1,
+            image.format.extension()
+        );
+        out.push(EmbeddedImage {
+            page_index: image.page,
+            file_name,
+            bytes: image.data,
+        });
+    }
+    Ok(out)
+}
 /// 按导出参数把指定页（0 起始）渲染为 PNG 字节；DPI 通过 `scale()` 换算为渲染倍率。
 pub fn export_page_png(
     bytes: &[u8],
@@ -170,6 +209,80 @@ pub fn export_pages(
     Ok(out)
 }
 
+/// 把整篇文档（或指定页）纵向拼接为一张长图；`pages` 为空表示全部页。
+/// 各页按统一最大宽度居中、白色底填充；总高度超过 30000 像素时报错，请降低 DPI。
+pub fn export_long_image(
+    bytes: &[u8],
+    pages: &[usize],
+    options: &ImageExportOptions,
+) -> Result<Vec<u8>> {
+    options.validate()?;
+    let total = page_count(bytes)?;
+    let indices: Vec<usize> = if pages.is_empty() {
+        (0..total).collect()
+    } else {
+        pages.to_vec()
+    };
+    if indices.is_empty() {
+        return Err(PageLensError::invalid("导出长图：没有可导出的页面"));
+    }
+    for &index in &indices {
+        if index >= total {
+            return Err(PageLensError::invalid(format!(
+                "导出长图：页码越界（第 {} 页，文档共 {total} 页）",
+                index + 1
+            )));
+        }
+    }
+    let mut rendered = Vec::with_capacity(indices.len());
+    for &index in &indices {
+        rendered.push(render_page_rgba(bytes, index, options.scale())?);
+    }
+    let width = rendered.iter().map(|page| page.width).max().unwrap_or(0);
+    let height: u64 = rendered.iter().map(|page| u64::from(page.height)).sum();
+    if width == 0 || height == 0 {
+        return Err(PageLensError::invalid("导出长图：页面尺寸为 0"));
+    }
+    if height > 30_000 {
+        return Err(PageLensError::invalid(format!(
+            "导出长图：拼接后高度为 {height} 像素，超过 30000 像素上限，请降低 DPI 或减少页面"
+        )));
+    }
+    let height = height as u32;
+    let mut canvas = vec![255u8; width as usize * height as usize * 4];
+    let mut offset_y = 0usize;
+    for page in &rendered {
+        let left = ((width - page.width) / 2) as usize;
+        let page_width = page.width as usize;
+        let row_bytes = page_width * 4;
+        for row in 0..page.height as usize {
+            let src = row * row_bytes;
+            let dst = ((offset_y + row) * width as usize + left) * 4;
+            canvas[dst..dst + row_bytes].copy_from_slice(&page.rgba[src..src + row_bytes]);
+        }
+        offset_y += page.height as usize;
+    }
+    match options.format {
+        ImageFormat::Png => encode_rgba_png(width, height, &canvas),
+        ImageFormat::Jpeg => encode_rgb_jpeg(width, height, &canvas, options.jpeg_quality),
+    }
+}
+
+fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
+    let mut output = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut output, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|error| PageLensError::operation(format!("PNG 编码初始化失败：{error}")))?;
+        writer
+            .write_image_data(rgba)
+            .map_err(|error| PageLensError::operation(format!("PNG 编码失败：{error}")))?;
+    }
+    Ok(output)
+}
 fn encode_rgb_jpeg(width: u32, height: u32, rgba: &[u8], quality: u8) -> Result<Vec<u8>> {
     let width16 = u16::try_from(width)
         .map_err(|_| PageLensError::invalid(format!("页面像素宽度过大：{width}")))?;
@@ -381,7 +494,7 @@ pub fn images_to_pdf_bytes(images: &[Vec<u8>], options: &ImageToPdfOptions) -> R
     let mut document = images_to_pdf(&prepared, &images_options)
         .map_err(|error| PageLensError::operation(format!("图片转 PDF 失败：{error}")))?;
     let saved = document
-        .save(&SaveOptions::new())
+        .save(&SaveOptions::new().with_entropy_seed(entropy_seed()?))
         .map_err(|error| PageLensError::operation(format!("保存新 PDF 失败：{error}")))?;
     Ok(saved.bytes)
 }

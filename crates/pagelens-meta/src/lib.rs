@@ -4,7 +4,7 @@
 //! 改写通过整篇重写完成，不保留旧元数据修订。
 
 use laminapdf::{Document, MetadataPatch, Op, OpenOptions, SaveMode, SaveOptions, SetMetadata};
-use pagelens_core::{PageLensError, Result};
+use pagelens_core::{PageLensError, Result, entropy_seed};
 
 /// 文档元数据（字段为空表示文档未填写该项）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -91,7 +91,11 @@ pub fn write_metadata(bytes: &[u8], patch: &MetaPatch) -> Result<Vec<u8>> {
     doc.apply(vec![Op::from(SetMetadata::new(laminapdf_patch, None))])
         .map_err(|error| PageLensError::operation(format!("写入文档元数据失败：{error}")))?;
     Ok(doc
-        .save(&SaveOptions::new().with_mode(SaveMode::FullRewrite))
+        .save(
+            &SaveOptions::new()
+                .with_mode(SaveMode::FullRewrite)
+                .with_entropy_seed(entropy_seed()?),
+        )
         .map_err(|error| PageLensError::operation(format!("保存 PDF 失败：{error}")))?
         .bytes)
 }

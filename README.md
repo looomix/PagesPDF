@@ -26,10 +26,10 @@
 - **Rust 内核**：`pagelens-core / render / text / annot / tools / security / meta / stamp / paper / redact / optimize / sign / ocr / convert / cli / ffi` 十六个 crate；渲染、文本提取（NFKC 归一化）、全文搜索、合并、大纲、文本行坐标、批注读写、表单展平、页面旋转/增删/重排/提取/插空白页、水印、页眉页脚、页尺寸统一、密文涂黑（转高分辨率图像并真正移除原文）、无损/栅格压缩、AES-256 加密与权限、文档属性读写、数字签名（PKCS#8 + X.509）与验签、扫描件检测、离线 OCR（RapidOCR PP-OCRv4：检测/方向/识别）与双层可搜索 PDF（支持校对改字写回文字层）、JPEG/PNG 导出、TXT/HTML 导出、图片转 PDF（JPG/PNG/WebP/BMP/TIFF）
 - **CLI**：三个可执行文件——`pagelens`（阅读、批注、页面整理、水印、页眉页脚、页尺寸、密文涂黑、压缩、OCR、图片导出、图片转 PDF 与 `batch` 批处理）、`pagelens-admin`（加密、文档属性、数字签名与验签）、`pagelens-export`（PNG/JPEG、文本、HTML、图片转 PDF）
 - **JNI 绑定**：`pagelens-ffi` 导出 `com.loomix.yejian.core.NativeBridge` 的版本探针、打开（路径/字节）、页数、渲染 PNG、文本提取、搜索、合并、大纲、文本行、批注、页面整理、加密、文档属性、水印/页眉页脚/页尺寸、密文涂黑、压缩、签名与验签、扫描检测、OCR 识别与可搜索 PDF、图片/文本导出、图片转 PDF、读取字节、保存、关闭
-- **双端 UI**：Compose Multiplatform 共享界面——打开 PDF、分页渲染、缩放、页面列表、全文文本、全文搜索、大纲、批注；**整理面板**覆盖页面旋转/调整/增删、展平表单、安全分享副本、水印、页眉页脚、页尺寸统一、密文涂黑、压缩、加密、文档属性、数字签名与验签、扫描件检测与 OCR 校对、导出图片、导出文本/HTML、图片转 PDF
-- **OCR 模型**：不随源码入库，由 `scripts/fetch-ocr-models.py` 从 PyPI 的 `rapidocr_onnxruntime` 包下载 PP-OCRv4 三个 ONNX 模型与字典；Android 端在启动时把模型从 APK assets 释放到应用私有目录并设置给内核
-- **文件关联**：Windows 安装器（MSI）注册 `.pdf` 默认打开方式；Android 声明 `application/pdf` 的 VIEW Intent 并直接打开传入的 PDF
-- **CI**：Rust（Linux + Windows）、Compose Desktop + JNI 集成测试（Linux + Windows）、Android Debug APK；构建前自动拉取 OCR 模型
+- **双端 UI**：Compose Multiplatform 共享界面，桌面端按金山 PDF 式布局重做：顶部「开始 / 页面 / 批注 / 工具 / 查看」标签与功能区、左侧页面/书签/批注/搜索/文本导航窗格（带真实页面缩略图）、中央纸张画布、底部状态栏；加密、文档属性、水印、页眉页脚、页尺寸、密文涂黑、压缩、数字签名、OCR 校对、导出图片/文本、图片转 PDF 等均为独立对话框，不再堆在右侧长面板。支持单实例、未保存修改标记与退出确认
+- **OCR 模型**：不随源码入库，由 `scripts/fetch-ocr-models.py` 从 PyPI 的 `rapidocr_onnxruntime` 包下载 PP-OCRv4 三个 ONNX 模型与字典；Android 端在启动时把模型从 APK assets 释放到应用私有目录并设置给内核；Windows 桌面分发包会将原生库、DirectML 与 OCR 模型一起打包进 `app/resources`，安装后离线可用
+- **文件关联与 Windows 安装包**：`packaging/windows/PageLens.iss` 使用 Inno Setup 生成中文 EXE 安装器（`dist-installer/PageLens-Setup-0.0.1-x64.exe`），按当前用户安装到 `%LOCALAPPDATA%\Programs\PageLens`、无需管理员权限；选择任意文件夹时自动追加 `PageLens` 子目录；可选把页见 PageLens 加入 `.pdf` 的「打开方式」候选（Windows 10/11 的默认应用仍以系统设置为准）并创建桌面快捷方式；带中文卸载程序并清理关联；不再使用 jpackage MSI。Android 声明 `application/pdf` 的 VIEW Intent 并直接打开传入的 PDF
+- **CI**：Rust（Linux + Windows）、Compose Desktop + JNI 集成测试（Linux + Windows）、Windows Inno Setup 中文 EXE 安装包（上传 artifact）、Android Debug APK；构建前自动拉取 OCR 模型
 
 ## 文档
 
@@ -85,6 +85,22 @@ export PAGELENS_NATIVE_LIB="$PWD/target/release/libpagelens_ffi.so"
 gradle -p apps :composeApp:run          # 启动桌面界面
 gradle -p apps :composeApp:desktopTest  # 运行 JNI 集成测试
 ```
+
+### Windows 中文安装包（Inno Setup EXE）
+
+需要 Inno Setup 6（`ISCC.exe`），默认安装在 `C:\Program Files (x86)\Inno Setup 6`。桌面包会自动把 `PAGELENS_NATIVE_LIB` 指向的原生库（及同目录的 `DirectML.dll`）和 `crates/pagelens-ocr/models` 打进 `app/resources`，安装后无需任何环境变量即可离线运行与 OCR。
+
+```powershell
+cargo build -p pagelens-ffi --release
+python scripts/fetch-ocr-models.py
+$env:PAGELENS_NATIVE_LIB = "$PWD\target\release\pagelens_ffi.dll"
+powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1
+# 产物：dist-installer\PageLens-Setup-0.0.1-x64.exe
+# 静默安装示例：PageLens-Setup-0.0.1-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="D:\Apps"
+# 静默卸载示例："%LOCALAPPDATA%\Programs\PageLens\unins000.exe" /VERYSILENT
+```
+
+安装器默认按当前用户安装，无需管理员权限；`/DIR` 选择任意文件夹时会自动在其下创建 `PageLens` 子目录；勾选关联任务后会把页见 PageLens 登记为 `.pdf` 打开方式候选（Windows 10/11 可能仍需用户在「打开方式」或「默认应用」里确认一次）；卸载会在控制面板「应用」中显示「页见 PageLens」，并清理 `.pdf` 关联候选项与快捷方式。
 
 ### Android
 

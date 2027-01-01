@@ -17,7 +17,7 @@ use ort::inputs;
 use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::value::Tensor;
-use pagelens_core::{PageLensError, Result};
+use pagelens_core::{PageLensError, Result, entropy_seed};
 use pagelens_render::{page_count, render_page_rgba};
 
 /// 检测模型文件名。
@@ -463,7 +463,7 @@ impl OcrEngine {
             .finish()
             .map_err(|error| PageLensError::operation(format!("生成可搜索 PDF 失败：{error}")))?;
         let saved = finished
-            .save(&SaveOptions::new())
+            .save(&SaveOptions::new().with_entropy_seed(entropy_seed()?))
             .map_err(|error| PageLensError::operation(format!("保存可搜索 PDF 失败：{error}")))?;
         Ok(saved.bytes)
     }

@@ -116,6 +116,17 @@ pub fn write_atomic(path: impl AsRef<Path>, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// 生成保存 PDF 时用于加密重写的新随机熵种子。
+///
+/// 当输入文档本身带密码保护时，整篇重写需要新的熵种子才能保留加密；
+/// 对未加密文档提供该种子也没有副作用，因此所有重写路径统一使用。
+pub fn entropy_seed() -> Result<[u8; 32]> {
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed)
+        .map_err(|error| PageLensError::operation(format!("获取保存随机数失败：{error}")))?;
+    Ok(seed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

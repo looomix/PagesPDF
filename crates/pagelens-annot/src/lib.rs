@@ -4,10 +4,11 @@
 //! M2 落地密文、清理与签名；`Rect` / `RedactionMark` 为共享几何类型。
 
 use laminapdf::{
-    AnnotCommon, Document, MarkupKind, NoteIcon, OpenOptions, PointPt, Pt, RectPt, SaveMode,
-    SaveOptions,
+    AddReply, AnnotCommon, AnnotId, Document, MarkupKind, NoteIcon, Op,
+    OpenOptions, PointPt, Pt, RectPt, ReviewState, SaveMode, SaveOptions, SetReviewState,
+    UpdateAnnot,
 };
-use pagelens_core::{PageLensError, Result};
+use pagelens_core::{PageLensError, Result, entropy_seed};
 
 /// 用户可创建的批注类型（M1）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +101,14 @@ pub struct AnnotationInfo {
     pub contents: String,
     /// 作者。
     pub author: String,
+    /// 批注在文档内的标识（用于回复、改状态、隐藏或删除）。
+    pub id: String,
+    /// 标志位（PDF `/F`）。
+    pub flags: u32,
+    /// 审阅状态（Accepted/Rejected/Completed/Marked 等）；没有时为空。
+    pub state: String,
+    /// 回复的父批注标识；不是回复时为空。
+    pub reply_to: String,
 }
 
 /// 把一批批注写入 PDF 并返回新字节（增量保存）。
@@ -153,7 +162,11 @@ pub fn add_annotations(
     doc.apply(ops)
         .map_err(|error| PageLensError::operation(format!("写入批注失败：{error}")))?;
     let saved = doc
-        .save(&SaveOptions::new().with_mode(SaveMode::Incremental))
+        .save(
+            &SaveOptions::new()
+                .with_mode(SaveMode::Incremental)
+                .with_entropy_seed(entropy_seed()?),
+        )
         .map_err(|error| PageLensError::operation(format!("保存批注失败：{error}")))?;
     Ok(saved.bytes)
 }
@@ -197,12 +210,116 @@ pub fn list_annotations(bytes: &[u8]) -> Result<Vec<AnnotationInfo>> {
                 rect,
                 contents: annot.contents.unwrap_or_default(),
                 author: annot.author.unwrap_or_default(),
+                id: annot.id,
+                flags: annot.flags,
+                state: annot.state.map(|state| state.state).unwrap_or_default(),
+                reply_to: annot.in_reply_to.unwrap_or_default(),
             });
         }
     }
     Ok(result)
 }
 
+fn open_for_edit(bytes: &[u8]) -> Result<Document> {
+    Document::open_bytes(bytes.to_vec(), OpenOptions::new())
+        .map_err(|error| PageLensError::operation(format!("无法打开 PDF：{error}")))
+}
+
+fn save_incremental(doc: &mut Document) -> Result<Vec<u8>> {
+    Ok(doc
+        .save(
+            &SaveOptions::new()
+                .with_mode(SaveMode::Incremental)
+                .with_entropy_seed(entropy_seed()?),
+        )
+        .map_err(|error| PageLensError::operation(format!("保存批注失败：{error}")))?
+        .bytes)
+}
+
+fn parse_annotation_id(id: &str) -> Result<AnnotId> {
+    id.trim()
+        .parse::<AnnotId>()
+        .map_err(|error| PageLensError::invalid(format!("批注标识无效：{id}（{error}）")))
+}
+
+/// 回复一条批注（`parent_id` 来自批注列表的 `id`）。返回新文档。
+pub fn reply_annotation(bytes: &[u8], parent_id: &str, contents: &str, author: &str) -> Result<Vec<u8>> {
+    if contents.trim().is_empty() {
+        return Err(PageLensError::invalid("回复内容不能为空"));
+    }
+    let parent = parse_annotation_id(parent_id)?;
+    let mut doc = open_for_edit(bytes)?;
+    let mut reply = AddReply::new(parent, contents.trim());
+    if !author.is_empty() {
+        reply.author = Some(author.to_owned());
+    }
+    doc.apply(vec![Op::from(reply)])
+        .map_err(|error| PageLensError::operation(format!("回复批注失败：{error}")))?;
+    save_incremental(&mut doc)
+}
+
+/// 设置批注审阅状态：none / accepted / rejected / cancelled / completed / marked / unmarked。
+pub fn set_annotation_state(bytes: &[u8], id: &str, state: &str, author: &str) -> Result<Vec<u8>> {
+    let target = parse_annotation_id(id)?;
+    let state = match state.trim().to_ascii_lowercase().as_str() {
+        "none" => ReviewState::None,
+        "accepted" => ReviewState::Accepted,
+        "rejected" => ReviewState::Rejected,
+        "cancelled" | "canceled" => ReviewState::Cancelled,
+        "completed" | "done" => ReviewState::Completed,
+        "marked" => ReviewState::Marked,
+        "unmarked" => ReviewState::Unmarked,
+        other => {
+            return Err(PageLensError::invalid(format!(
+                "不支持的批注状态：{other}（可选 none/accepted/rejected/cancelled/completed/marked/unmarked）"
+            )));
+        }
+    };
+    let mut doc = open_for_edit(bytes)?;
+    let mut op = SetReviewState::new(target, state);
+    if !author.is_empty() {
+        op.author = Some(author.to_owned());
+    }
+    doc.apply(vec![Op::from(op)])
+        .map_err(|error| PageLensError::operation(format!("设置批注状态失败：{error}")))?;
+    save_incremental(&mut doc)
+}
+
+/// 隐藏或显示一条批注（切换 Hidden / NoView 标志位）。
+pub fn set_annotation_visible(bytes: &[u8], id: &str, visible: bool) -> Result<Vec<u8>> {
+    let target = parse_annotation_id(id)?;
+    let mut doc = open_for_edit(bytes)?;
+    let mut current: Option<u32> = None;
+    let page_count = doc
+        .page_count()
+        .map_err(|error| PageLensError::operation(format!("读取页数失败：{error}")))?;
+    for page in 0..page_count {
+        let annotations = doc
+            .page_annotations(page)
+            .map_err(|error| PageLensError::operation(format!("读取批注失败：{error}")))?;
+        if let Some(found) = annotations.into_iter().find(|annot| annot.id == id.trim()) {
+            current = Some(found.flags);
+            break;
+        }
+    }
+    let flags = current.ok_or_else(|| PageLensError::invalid(format!("找不到批注：{id}")))?;
+    let hidden_bits = 0x02u32 | 0x20u32;
+    let updated = if visible { flags & !hidden_bits } else { flags | hidden_bits };
+    let mut op = UpdateAnnot::new(target);
+    op.flags = Some(updated);
+    doc.apply(vec![Op::from(op)])
+        .map_err(|error| PageLensError::operation(format!("更新批注可见性失败：{error}")))?;
+    save_incremental(&mut doc)
+}
+
+/// 删除一条批注（会同时删除其回复/弹窗关联）。返回新文档。
+pub fn delete_annotation(bytes: &[u8], id: &str) -> Result<Vec<u8>> {
+    let target = parse_annotation_id(id)?;
+    let mut doc = open_for_edit(bytes)?;
+    doc.delete_annotations(&[target])
+        .map_err(|error| PageLensError::operation(format!("删除批注失败：{error}")))?;
+    save_incremental(&mut doc)
+}
 /// 浮点矩形（坐标单位 pt，原点位于页面左上角）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {

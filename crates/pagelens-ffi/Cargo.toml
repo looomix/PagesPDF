@@ -14,6 +14,10 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 jni = { workspace = true }
 laminapdf = { workspace = true }
+laminapdf-cos = "=0.9.0"
+laminapdf-save = "=0.9.0"
+laminapdf-syntax = "=0.9.0"
+png = "=0.18.1"
 pagelens-annot = { path = "../pagelens-annot" }
 pagelens-core = { path = "../pagelens-core" }
 pagelens-render = { path = "../pagelens-render" }
@@ -31,3 +35,6 @@ pagelens-ocr = { path = "../pagelens-ocr" }
 
 [lints]
 workspace = true
+
+
+

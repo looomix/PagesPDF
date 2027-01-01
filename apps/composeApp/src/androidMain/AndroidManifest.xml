@@ -3,7 +3,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="页见 PageLens"
+        android:label="PagesPDF"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity

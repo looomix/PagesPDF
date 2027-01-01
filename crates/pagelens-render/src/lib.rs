@@ -34,6 +34,12 @@ pub fn page_count(bytes: &[u8]) -> Result<usize> {
     Ok(pdf.pages().len())
 }
 
+/// 读取文档各页的显示尺寸（pt，宽、高；已包含页面旋转）。
+pub fn page_sizes(bytes: &[u8]) -> Result<Vec<(f32, f32)>> {
+    let pdf = parse_pdf(bytes)?;
+    Ok(pdf.pages().iter().map(|page| page.render_dimensions()).collect())
+}
+
 /// 单页原始像素渲染结果（RGBA 每像素 4 字节，按行排列，背景已铺白）。
 #[derive(Debug, Clone)]
 pub struct RenderedRgba {

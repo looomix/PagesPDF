@@ -22,10 +22,10 @@ use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jstring};
 
 use laminapdf::{Document, MergeInput, MergeOptions, SaveOptions};
 use pagelens_annot::{AnnotationKind, AnnotationRequest, Rect, add_annotations, list_annotations};
-use pagelens_core::{ABI_VERSION, PageLensError, Result, VERSION, read_file, write_atomic};
+use pagelens_core::{ABI_VERSION, PageLensError, Result, VERSION, entropy_seed, read_file, write_atomic};
 use pagelens_meta::{MetaPatch, read_metadata, write_metadata};
-use pagelens_render::{page_count, render_page_png};
-use pagelens_security::{EncryptPermissions, encrypt};
+use pagelens_render::{page_count, page_sizes, render_page_png};
+use pagelens_security::{EncryptPermissions, decrypt, encrypt};
 use pagelens_text::{extract_text, outline, page_lines, search};
 use pagelens_tools::{
     delete_pages, extract_pages, flatten_form, insert_blank_pages, reorder_pages, rotate_pages,
@@ -34,6 +34,7 @@ use pagelens_tools::{
 
 mod m2;
 mod m3;
+mod m4;
 
 static VERSION_C: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
 
@@ -74,6 +75,39 @@ fn open_session_path(path: &str) -> Result<jlong> {
     open_session_bytes(read_file(path)?)
 }
 
+/// 用打开密码解密后建立文档会话（用于打开带打开密码的 PDF）。
+fn open_session_bytes_with_password(bytes: Vec<u8>, password: &str) -> Result<jlong> {
+    let unlocked = decrypt(&bytes, password)?;
+    open_session_bytes(unlocked)
+}
+
+fn open_session_path_with_password(path: &str, password: &str) -> Result<jlong> {
+    let bytes = read_file(path)?;
+    open_session_bytes_with_password(bytes, password)
+}
+
+/// 如果目标文件名已存在，自动追加 `-2`、`-3`… 后缀，避免目录导出静默覆盖已有文件。
+pub(crate) fn unique_output_path(dir: &Path, file_name: &str) -> std::path::PathBuf {
+    let candidate = dir.join(file_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = Path::new(file_name);
+    let stem = path.file_stem().and_then(|value| value.to_str()).unwrap_or("output");
+    let extension = path.extension().and_then(|value| value.to_str());
+    for suffix in 2..10000u32 {
+        let name = match extension {
+            Some(ext) => format!("{stem}-{suffix}.{ext}"),
+            None => format!("{stem}-{suffix}"),
+        };
+        let candidate = dir.join(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(file_name)
+}
+
 fn normalize_search_output(bytes: &[u8], query: &str) -> Result<String> {
     let hits = search(bytes, query)?;
     let mut lines = Vec::with_capacity(hits.len());
@@ -111,14 +145,41 @@ fn merge_documents(input_paths: &[String], output_path: &str) -> Result<usize> {
         .map_err(|error| PageLensError::operation(format!("读取合并结果页数失败：{error}")))?
         as usize;
     let saved = merged
-        .save(&SaveOptions::new())
+        .save(&SaveOptions::new().with_entropy_seed(entropy_seed()?))
         .map_err(|error| PageLensError::operation(format!("保存合并结果失败：{error}")))?;
     write_atomic(output_path, &saved.bytes)?;
     Ok(pages)
 }
 
+fn merge_byte_documents(documents: &[Vec<u8>]) -> Result<Vec<u8>> {
+    if documents.is_empty() {
+        return Err(PageLensError::invalid("合并至少需要一个输入 PDF"));
+    }
+    let inputs: Vec<MergeInput> = documents
+        .iter()
+        .enumerate()
+        .map(|(index, bytes)| MergeInput::new(bytes.clone()).with_title(format!("document-{}", index + 1)))
+        .collect();
+    let mut merged = Document::merge(inputs, MergeOptions::default())
+        .map_err(|error| PageLensError::operation(format!("合并失败：{error}")))?;
+    merged
+        .save(&SaveOptions::new().with_entropy_seed(entropy_seed()?))
+        .map(|saved| saved.bytes)
+        .map_err(|error| PageLensError::operation(format!("保存合并结果失败：{error}")))
+}
+
 fn throw_runtime(env: &mut JNIEnv<'_>, message: impl AsRef<str>) {
     let _ = env.throw_new("java/lang/RuntimeException", message.as_ref());
+}
+
+fn byte_array(env: &mut JNIEnv<'_>, bytes: &[u8]) -> jbyteArray {
+    match env.byte_array_from_slice(bytes) {
+        Ok(array) => array.into_raw(),
+        Err(error) => {
+            throw_runtime(env, format!("创建字节数组失败：{error}"));
+            std::ptr::null_mut()
+        }
+    }
 }
 
 fn new_java_string(env: &mut JNIEnv<'_>, value: &str) -> jstring {
@@ -222,6 +283,93 @@ pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeOpenBytes<
         Err(error) => {
             throw_runtime(&mut env, error.to_string());
             0
+        }
+    }
+}
+
+/// `NativeBridge.nativeOpenBytesWithPassword(bytes: ByteArray, password: String): Long`
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeOpenBytesWithPassword<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    bytes: JByteArray<'local>,
+    password: JString<'local>,
+) -> jlong {
+    let password = match java_string(&mut env, &password) {
+        Ok(value) => value,
+        Err(error) => {
+            throw_runtime(&mut env, error);
+            return 0;
+        }
+    };
+    let bytes = match env.convert_byte_array(&bytes) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            throw_runtime(&mut env, format!("读取字节数组失败：{error}"));
+            return 0;
+        }
+    };
+    match open_session_bytes_with_password(bytes, &password) {
+        Ok(handle) => handle,
+        Err(error) => {
+            throw_runtime(&mut env, error.to_string());
+            0
+        }
+    }
+}
+
+/// `NativeBridge.nativeOpenPathWithPassword(path: String, password: String): Long`
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeOpenPathWithPassword<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    path: JString<'local>,
+    password: JString<'local>,
+) -> jlong {
+    let path = match java_string(&mut env, &path) {
+        Ok(value) => value,
+        Err(error) => {
+            throw_runtime(&mut env, error);
+            return 0;
+        }
+    };
+    let password = match java_string(&mut env, &password) {
+        Ok(value) => value,
+        Err(error) => {
+            throw_runtime(&mut env, error);
+            return 0;
+        }
+    };
+    match open_session_path_with_password(&path, &password) {
+        Ok(handle) => handle,
+        Err(error) => {
+            throw_runtime(&mut env, error.to_string());
+            0
+        }
+    }
+}
+
+/// `NativeBridge.nativePageSizes(handle): String` —— 每页一行 `宽\t高`（pt，已含旋转）。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativePageSizes<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+) -> jstring {
+    let result = (|| -> Result<String> {
+        let bytes = session_bytes(handle)?;
+        let sizes = page_sizes(&bytes)?;
+        Ok(sizes
+            .into_iter()
+            .map(|(width, height)| format!("{width}\t{height}"))
+            .collect::<Vec<_>>()
+            .join("\n"))
+    })();
+    match result {
+        Ok(text) => new_java_string(&mut env, &text),
+        Err(error) => {
+            throw_runtime(&mut env, error.to_string());
+            std::ptr::null_mut()
         }
     }
 }
@@ -362,6 +510,45 @@ pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeMerge<'loc
     }
 }
 
+/// 合并多个内存中的 PDF 字节数组并返回合并结果的字节数组，供界面直接替换文档而无需落盘。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_loomix_yejian_core_NativeBridge_nativeMergeBytes<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    inputs: JObjectArray<'local>,
+) -> jbyteArray {
+    let result = (|| -> Result<Vec<u8>> {
+        let count = env
+            .get_array_length(&inputs)
+            .map_err(|error| PageLensError::operation(format!("读取合并输入数量失败：{error}")))?;
+        let mut documents = Vec::with_capacity(count as usize);
+        for index in 0..count {
+            let element = env
+                .get_object_array_element(&inputs, index)
+                .map_err(|error| PageLensError::operation(format!("读取合并输入失败：{error}")))?;
+            let array: JByteArray = element.into();
+            let bytes = env
+                .convert_byte_array(&array)
+                .map_err(|error| PageLensError::operation(format!("读取合并输入字节失败：{error}")))?;
+            documents.push(bytes);
+        }
+        merge_byte_documents(&documents)
+    })();
+    match result {
+        Ok(bytes) => match env.byte_array_from_slice(&bytes) {
+            Ok(array) => array.into_raw(),
+            Err(error) => {
+                throw_runtime(&mut env, format!("创建合并结果字节数组失败：{error}"));
+                std::ptr::null_mut()
+            }
+        },
+        Err(error) => {
+            throw_runtime(&mut env, error.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
 /// `NativeBridge.nativeClose(handle: Long)`
 ///
 /// 释放文档会话；重复关闭同一句柄是安全的空操作。
@@ -436,10 +623,14 @@ fn annotations_string(bytes: &[u8]) -> Result<String> {
                 .map(|rect| rect_xyxy(&rect))
                 .unwrap_or_else(|| "0.00,0.00,0.00,0.00".to_owned());
             format!(
-                "{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 annotation.page_index,
                 sanitize_field(&annotation.subtype),
                 rect,
+                sanitize_field(&annotation.id),
+                annotation.flags,
+                sanitize_field(&annotation.state),
+                sanitize_field(&annotation.reply_to),
                 sanitize_field(&annotation.contents)
             )
         })
@@ -936,3 +1127,4 @@ mod tests {
         ));
     }
 }
+

@@ -9,7 +9,7 @@ use std::path::Path;
 
 use laminapdf::{Document, MergeInput, MergeOptions, SaveOptions};
 use pagelens_annot::{AnnotationKind, AnnotationRequest, Rect, add_annotations, list_annotations};
-use pagelens_core::{PageLensError, Result, VERSION, read_file, write_atomic};
+use pagelens_core::{PageLensError, Result, VERSION, entropy_seed, read_file, write_atomic};
 use pagelens_render::{page_count, render_page_png};
 use pagelens_text::{extract_text, outline, search};
 use pagelens_tools::{
@@ -296,7 +296,7 @@ fn cmd_merge(args: &[String]) -> Result<()> {
         .page_count()
         .map_err(|error| PageLensError::operation(format!("读取合并结果页数失败：{error}")))?;
     let saved = merged
-        .save(&SaveOptions::new())
+        .save(&SaveOptions::new().with_entropy_seed(entropy_seed()?))
         .map_err(|error| PageLensError::operation(format!("保存合并结果失败：{error}")))?;
 
     write_atomic(&output, &saved.bytes)?;

@@ -71,6 +71,48 @@ jobs:
       - name: Compile shared UI and run JNI tests
         run: gradle -p apps :composeApp:desktopTest
 
+  windows-installer:
+    name: Windows Installer (Inno Setup EXE)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch offline OCR models
+        run: python scripts/fetch-ocr-models.py
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build JNI library
+        run: cargo build -p pagelens-ffi --release
+      - name: Export native paths
+        shell: pwsh
+        run: |
+          "PAGELENS_NATIVE_LIB=${{ github.workspace }}/target/release/pagelens_ffi.dll" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "PAGELENS_OCR_MODELS=${{ github.workspace }}/crates/pagelens-ocr/models" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Build desktop distributable
+        run: gradle -p apps :composeApp:createDistributable --console=plain
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build Chinese EXE installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\windows\PageLens.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PageLens-Setup-windows-x64
+          path: dist-installer/PageLens-Setup-*.exe
+          if-no-files-found: error
+
   android:
     name: Android Debug APK
     runs-on: ubuntu-latest

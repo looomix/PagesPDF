@@ -4,8 +4,8 @@
 //! 通过 `laminapdf` 的稳定操作接口整篇重写，并使用系统随机数作为加密熵源。
 
 use laminapdf::{
-    Document, EncryptionPermissions, Op, OpenOptions, PrintPermission, SaveMode, SaveOptions,
-    SetEncryption,
+    Document, EncryptionPermissions, Op, OpenOptions, PrintPermission, RemoveEncryption, SaveMode,
+    SaveOptions, SetEncryption,
 };
 use pagelens_core::{PageLensError, Result};
 
@@ -85,6 +85,35 @@ pub fn encrypt(
         .bytes)
 }
 
+/// 解除文档密码保护并整篇重写为未加密 PDF。
+///
+/// `password` 可为打开密码或所有者密码；若文档使用打开密码保护，需提供正确口令。
+pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>> {
+    let options = if password.is_empty() {
+        OpenOptions::new()
+    } else {
+        OpenOptions::new().with_password(password)
+    };
+    let mut doc = Document::open_bytes(bytes.to_vec(), options)
+        .map_err(|error| PageLensError::operation(format!("无法打开 PDF（密码错误或文件损坏）：{error}")))?;
+    if !doc.is_encrypted() {
+        return Err(PageLensError::invalid("文档未加密，无需移除密码保护"));
+    }
+    doc.apply(vec![Op::from(RemoveEncryption::new())])
+        .map_err(|error| PageLensError::operation(format!("移除密码保护失败：{error}")))?;
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed)
+        .map_err(|error| PageLensError::operation(format!("获取加密随机数失败：{error}")))?;
+    Ok(doc
+        .save(
+            &SaveOptions::new()
+                .with_mode(SaveMode::FullRewrite)
+                .with_entropy_seed(seed),
+        )
+        .map_err(|error| PageLensError::operation(format!("保存未加密 PDF 失败：{error}")))?
+        .bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +162,15 @@ mod tests {
         assert!(locked.starts_with(b"%PDF-"));
         assert!(locked.windows(8).any(|w| w == b"/Encrypt"));
         assert_ne!(locked, bytes);
+    }
+#[test]
+    fn decrypts_with_password() {
+        let bytes = sample_pdf();
+        let locked = encrypt(&bytes, "open-sesame", "owner-key", &EncryptPermissions::default()).unwrap();
+        assert!(decrypt(&locked, "wrong").is_err());
+        let plain = decrypt(&locked, "owner-key").expect("所有者密码应能解密");
+        assert!(plain.starts_with(b"%PDF-"));
+        assert!(!plain.windows(8).any(|w| w == b"/Encrypt"));
+        assert!(matches!(decrypt(&plain, ""), Err(PageLensError::InvalidInput(_))));
     }
 }

@@ -584,8 +584,8 @@ fun RibbonCommand(
     AppTooltip(tooltip) {
         Column(
             modifier = modifier
-            .width(64.dp)
-            .height(64.dp)
+            .width(60.dp)
+            .height(60.dp)
             .appClickable(
                 onClick = onClick,
                 enabled = enabled,
@@ -593,13 +593,13 @@ fun RibbonCommand(
                 selected = active,
                 selectedColor = if (danger) DangerSoft else AccentSoft,
             )
-            .padding(horizontal = 4.dp, vertical = 5.dp),
+            .padding(horizontal = 2.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        PdfIcon(icon, tint = tint, size = 22.dp, description = label)
-        Spacer(Modifier.height(4.dp))
-        Box(Modifier.height(28.dp), contentAlignment = Alignment.Center) {
+        PdfIcon(icon, tint = tint, size = 21.dp, description = label)
+        Spacer(Modifier.height(2.dp))
+        Box(Modifier.height(24.dp), contentAlignment = Alignment.Center) {
             Text(
                 text = label,
                 fontSize = 11.sp,
@@ -620,16 +620,16 @@ fun RibbonCommand(
 fun RibbonGroup(title: String, content: @Composable RowScope.() -> Unit) {
     // 金山 PDF 风格：不显示分组小标题，只用分隔线区分命令组，图标与文字居中更清爽。
     Row(
-        modifier = Modifier.height(64.dp).padding(horizontal = 4.dp),
+        modifier = Modifier.height(60.dp).padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(1.dp),
         content = content,
     )
 }
 
 @Composable
 fun RibbonSeparator() {
-    Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(44.dp).background(DividerColor))
+    Box(Modifier.padding(horizontal = 3.dp).width(1.dp).height(40.dp).background(DividerColor))
 }
 
 @Composable

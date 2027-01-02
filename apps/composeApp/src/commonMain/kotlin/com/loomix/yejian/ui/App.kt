@@ -1947,8 +1947,6 @@ private fun DocumentTabStrip(
             modifier = Modifier.fillMaxHeight().background(Accent).padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BrandLogo(18.dp)
-            Spacer(Modifier.width(6.dp))
             Text("PagesPDF", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1)
         }
         Spacer(Modifier.width(2.dp))
@@ -2178,10 +2176,10 @@ private fun BackstageRecentRow(
 @Composable
 private fun RibbonToolModeRail(handTool: Boolean, onHandToolChange: (Boolean) -> Unit) {
     Column(
-        modifier = Modifier.width(48.dp).fillMaxHeight().background(RibbonSurface)
-            .padding(vertical = 6.dp),
+        modifier = Modifier.width(44.dp).fillMaxHeight().background(RibbonSurface)
+            .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(1.dp),
     ) {
         RibbonToolModeButton("手型", PdfIcon.Hand, selected = handTool) { onHandToolChange(true) }
         RibbonToolModeButton("选择", PdfIcon.Select, selected = !handTool) { onHandToolChange(false) }
@@ -2193,7 +2191,7 @@ private fun RibbonToolModeRail(handTool: Boolean, onHandToolChange: (Boolean) ->
 private fun RibbonToolModeButton(label: String, icon: PdfIcon, selected: Boolean, onClick: () -> Unit) {
     AppTooltip(if (label == "手型") "手型（拖动平移页面）" else "选择") {
         Column(
-            modifier = Modifier.width(42.dp).height(28.dp)
+            modifier = Modifier.width(40.dp).height(27.dp)
                 .clip(RoundedCornerShape(4.dp))
                 .background(if (selected) Color(0xFFECEEF1) else Color.Transparent)
                 .appClickable(
@@ -2339,13 +2337,13 @@ private fun RibbonBar(
             val scrollScope = rememberCoroutineScope()
             val canScrollLeft by remember { derivedStateOf { scroll.value > 0 } }
             val canScrollRight by remember { derivedStateOf { scroll.value < scroll.maxValue } }
-            Box(Modifier.fillMaxWidth().height(70.dp).background(RibbonSurface)) {
+            Box(Modifier.fillMaxWidth().height(64.dp).background(RibbonSurface)) {
                 // 左右翻页箭头只在命令溢出时占用独立宽度，不再覆盖或压住最后一个命令。
                 Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                     RibbonToolModeRail(handTool, onHandToolChange)
                     if (canScrollLeft) {
                         Box(
-                            modifier = Modifier.width(26.dp).height(56.dp).padding(start = 2.dp)
+                            modifier = Modifier.width(24.dp).height(52.dp).padding(start = 2.dp)
                                 .shadow(1.dp, RoundedCornerShape(4.dp)).background(RibbonSurface)
                                 .appClickable(
                                     onClick = { scrollScope.launch { scroll.animateScrollTo((scroll.value - 360).coerceAtLeast(0)) } },
@@ -2360,7 +2358,7 @@ private fun RibbonBar(
                     }
                     Row(
                         modifier = Modifier.weight(1f).fillMaxHeight().horizontalScroll(scroll)
-                            .padding(start = 16.dp, end = 16.dp),
+                            .padding(start = 8.dp, end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                     when (ribbonTab) {
@@ -2617,7 +2615,7 @@ private fun RibbonBar(
                     }
                     if (canScrollRight) {
                         Box(
-                            modifier = Modifier.width(26.dp).height(56.dp).padding(end = 2.dp)
+                            modifier = Modifier.width(24.dp).height(52.dp).padding(end = 2.dp)
                                 .shadow(1.dp, RoundedCornerShape(4.dp)).background(RibbonSurface)
                                 .appClickable(
                                     onClick = { scrollScope.launch { scroll.animateScrollTo((scroll.value + 360).coerceAtMost(scroll.maxValue)) } },

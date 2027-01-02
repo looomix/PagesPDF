@@ -1931,7 +1931,7 @@ private fun WideReader(
     }
 }
 
-/** 顶部文档标签栏：深色底栏 + 品牌标签 + 当前文档标签 + 新建/打开按钮。 */
+/** 顶部文档标签栏：深色底栏 + 当前文档标签 + 新建/打开按钮。 */
 @Composable
 private fun DocumentTabStrip(
     documentName: String,
@@ -1943,13 +1943,6 @@ private fun DocumentTabStrip(
         modifier = Modifier.fillMaxWidth().height(36.dp).background(Color(0xFF2D3036)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.fillMaxHeight().background(Accent).padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("PagesPDF", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1)
-        }
-        Spacer(Modifier.width(2.dp))
         Row(
             modifier = Modifier.height(36.dp).widthIn(min = 170.dp, max = 320.dp).background(Color(0xFFF4F5F7))
                 .padding(start = 10.dp, end = 2.dp),

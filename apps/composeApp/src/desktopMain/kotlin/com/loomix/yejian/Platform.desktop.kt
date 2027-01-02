@@ -26,12 +26,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.loomix.yejian.ui.normalizeOutputFileName
 import org.jetbrains.skia.Image
 import java.awt.Desktop
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
 import java.net.URI
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.util.concurrent.TimeUnit
 import java.util.prefs.Preferences
 import javax.swing.JFileChooser
 
@@ -63,6 +69,34 @@ private fun rememberDirectory(key: String, path: String?): String? {
 /** 以主窗口作为原生对话框的 owner，保证对话框居中、层级正确、最小化时跟随主窗口。 */
 private fun activeOwner(): Frame? =
     Frame.getFrames().firstOrNull { it is Frame && it.isVisible && (it.title ?: "").startsWith("PagesPDF") }
+
+/**
+ * 原子写入：先写入目标目录下的临时文件并刷盘，成功后再替换目标文件。
+ * 覆盖已有文件时即使中途失败（磁盘不足、被中断）也不会把原文件写坏。
+ */
+internal fun atomicWrite(target: File, bytes: ByteArray): String {
+    val directory = target.absoluteFile.parentFile ?: error("无法确定保存目录")
+    if (!directory.exists() && !directory.mkdirs()) error("无法创建保存目录：${directory.path}")
+    val temp = Files.createTempFile(directory.toPath(), ".pagespdf-", ".tmp")
+    try {
+        FileChannel.open(temp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING).use { channel ->
+            var offset = 0
+            while (offset < bytes.size) {
+                offset += channel.write(java.nio.ByteBuffer.wrap(bytes, offset, bytes.size - offset))
+            }
+            channel.force(true)
+        }
+        try {
+            Files.move(temp, target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+            Files.move(temp, target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+        return target.absolutePath
+    } catch (failure: Throwable) {
+        runCatching { Files.deleteIfExists(temp) }
+        throw failure
+    }
+}
 
 private fun friendlyIoError(error: Throwable): String {
     val raw = (error.message ?: error.javaClass.simpleName).trim()
@@ -142,12 +176,9 @@ actual fun rememberSaveDocumentPicker(
                     currentOnResult.value(null)
                 } else {
                     rememberDirectory("saveDir", directory)
-                    val target = File(directory, file)
+                    val target = File(directory, normalizeOutputFileName(file, suggestedName))
                     val outcome = withContext(Dispatchers.IO) {
-                        runCatching {
-                            target.writeBytes(bytes)
-                            target.absolutePath
-                        }
+                        runCatching { atomicWrite(target, bytes) }
                     }
                     outcome.onSuccess { path -> currentOnResult.value(path) }
                         .onFailure { failure ->
@@ -317,12 +348,61 @@ actual fun savePreference(key: String, value: String) {
     }
 }
 
+actual fun removePreference(key: String) {
+    runCatching {
+        appPreferences.remove(key)
+        appPreferences.flush()
+    }
+}
+
+actual fun isExistingFile(path: String): Boolean =
+    path.isNotBlank() && runCatching { File(path).isFile }.getOrDefault(false)
+
+/** 重新登记 .pdf 打开方式候选，并打开 Windows 默认应用设置页由用户确认。 */
+actual fun requestSetDefaultPdfReader() {
+    runCatching {
+        val exePath = resolveLauncherExePath()
+        if (exePath != null) {
+            val appDir = File(exePath).parentFile
+            val script = File(appDir, "packaging/register-file-associations.ps1")
+            if (script.isFile) {
+                val process = ProcessBuilder(
+                    "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                    "-File", script.absolutePath, "-ExePath", exePath,
+                ).redirectErrorStream(true).start()
+                process.waitFor(8, TimeUnit.SECONDS)
+            }
+        }
+    }
+    runCatching {
+        ProcessBuilder("rundll32", "url.dll,FileProtocolHandler", "ms-settings:defaultapps").start()
+    }
+}
+
+private fun resolveLauncherExePath(): String? {
+    val jpackagePath = System.getProperty("jpackage.app-path")?.takeIf { File(it).isFile }
+    if (jpackagePath != null) return File(jpackagePath).absolutePath
+    val candidates = buildList {
+        val command = ProcessHandle.current().info().command().orElse("")
+        if (command.isNotBlank()) add(File(command).parentFile)
+        System.getProperty("user.dir")?.let { add(File(it)) }
+    }
+    for (base in candidates) {
+        var dir: File? = base
+        repeat(6) {
+            val current = dir ?: return@repeat
+            val candidate = File(current, "PagesPDF.exe")
+            if (candidate.isFile) return candidate.absolutePath
+            dir = current.parentFile
+        }
+    }
+    return null
+}
+
 actual fun writeBytesToDirectory(directory: String, fileName: String, bytes: ByteArray): String {
     val dir = File(directory)
     if (!dir.exists() && !dir.mkdirs()) error("无法创建输出目录：$directory")
-    val target = File(dir, fileName)
-    target.writeBytes(bytes)
-    return target.absolutePath
+    return atomicWrite(File(dir, fileName), bytes)
 }
 
 private fun xmlEscape(value: String): String = buildString(value.length + 16) {

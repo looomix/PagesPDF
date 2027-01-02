@@ -61,16 +61,101 @@ import java.awt.dnd.DropTargetDragEvent
 import java.awt.dnd.DropTargetDropEvent
 import java.awt.dnd.DropTargetEvent
 import java.io.File
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
 import java.nio.file.StandardOpenOption
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.system.exitProcess
 
 private val windowPrefs: Preferences? by lazy {
     runCatching { Preferences.userRoot().node("com/loomix/pagespdf") }.getOrNull()
+}
+
+private const val IPC_ACTIVATE = "__PAGESPDF_ACTIVATE__"
+
+private class ExternalOpenEvent(val document: PickedDocument?, val activateWindow: Boolean)
+
+private val externalOpenRequests = LinkedBlockingQueue<ExternalOpenEvent>()
+
+/** 第二个进程把打开请求（或仅激活窗口）发送给正在运行的实例。 */
+private fun sendOpenRequestToRunningInstance(lockDir: File, pathArg: String?) {
+    val portFile = File(lockDir, "open-port")
+    repeat(12) {
+        val port = runCatching { portFile.readText().trim().toInt() }.getOrNull()
+        if (port != null && port in 1..65535) {
+            val sent = runCatching {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), port), 800)
+                    socket.soTimeout = 1200
+                    val message = pathArg?.takeIf { it.isNotBlank() } ?: IPC_ACTIVATE
+                    socket.getOutputStream().bufferedWriter(Charsets.UTF_8).use { writer ->
+                        writer.write(message.replace('\n', ' ').replace('\r', ' '))
+                        writer.newLine()
+                    }
+                }
+            }.isSuccess
+            if (sent) return
+        }
+        runCatching { Thread.sleep(90) }
+    }
+}
+
+/** 主实例监听本机回环端口，接收后续进程传入的 PDF 路径并唤起已有窗口。 */
+private fun startOpenRequestServer(lockDir: File): ServerSocket? {
+    val server = runCatching { ServerSocket(0, 24, InetAddress.getLoopbackAddress()) }.getOrNull() ?: return null
+    runCatching { File(lockDir, "open-port").writeText(server.localPort.toString()) }
+    runCatching {
+        Thread({
+            while (!server.isClosed) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                runCatching {
+                    socket.use { client ->
+                        client.soTimeout = 1500
+                        val line = client.getInputStream().bufferedReader(Charsets.UTF_8).readLine()?.trim().orEmpty()
+                        if (line.isEmpty() || line == IPC_ACTIVATE) {
+                            externalOpenRequests.offer(ExternalOpenEvent(null, true))
+                        } else {
+                            val file = File(line)
+                            if (file.isFile && file.name.endsWith(".pdf", ignoreCase = true)) {
+                                val bytes = runCatching { file.readBytes() }.getOrNull()
+                                if (bytes != null) {
+                                    externalOpenRequests.offer(
+                                        ExternalOpenEvent(PickedDocument(file.name, bytes, file.absolutePath), true),
+                                    )
+                                }
+                            } else {
+                                externalOpenRequests.offer(ExternalOpenEvent(null, true))
+                            }
+                        }
+                    }
+                }
+                runCatching { Thread.sleep(30) }
+            }
+        }, "pagespdf-open-listener").apply { isDaemon = true }.start()
+    }
+    return server
+}
+
+private fun activateExistingWindow() {
+    SwingUtilities.invokeLater {
+        val frame = Frame.getFrames().firstOrNull { it.isDisplayable && it.title.startsWith("PagesPDF") } ?: return@invokeLater
+        if (frame.extendedState and Frame.ICONIFIED != 0) {
+            frame.extendedState = frame.extendedState and Frame.ICONIFIED.inv()
+        }
+        frame.isVisible = true
+        frame.toFront()
+        frame.requestFocus()
+    }
 }
 
 private fun screenWorkArea(frame: Frame): Rectangle {
@@ -160,8 +245,11 @@ fun main(args: Array<String>) {
     val instanceLock: FileLock? = channel?.let { runCatching { it.tryLock() }.getOrNull() }
     if (channel != null && instanceLock == null) {
         runCatching { channel.close() }
-        return
+        sendOpenRequestToRunningInstance(lockDir, args.firstOrNull())
+        // 已把打开请求交给正在运行的实例；显式退出，避免 AWT 初始化留下的非守护线程让副本进程驻留。
+        exitProcess(0)
     }
+    val openRequestServer = startOpenRequestServer(lockDir)
 
     try {
         application {
@@ -169,6 +257,15 @@ fun main(args: Array<String>) {
             var documentName by remember { mutableStateOf("") }
             var confirmExit by remember { mutableStateOf(false) }
             var incomingDocument by remember { mutableStateOf<PickedDocument?>(null) }
+            LaunchedEffect(Unit) {
+                while (isActive) {
+                    val event = withContext(Dispatchers.IO) {
+                        runCatching { externalOpenRequests.poll(200, TimeUnit.MILLISECONDS) }.getOrNull()
+                    } ?: continue
+                    if (event.activateWindow) activateExistingWindow()
+                    event.document?.let { incomingDocument = it }
+                }
+            }
             var dropNotice by remember { mutableStateOf<String?>(null) }
             var dragging by remember { mutableStateOf(false) }
             var saveExitToken by remember { mutableStateOf(0) }
@@ -269,7 +366,9 @@ fun main(args: Array<String>) {
                                         val files = transferable.getTransferData(DataFlavor.javaFileListFlavor)
                                             as List<File>
                                         val pdfs = files.filter { it.isFile && it.name.endsWith(".pdf", ignoreCase = true) }
-                                        val picked = pdfs.firstOrNull()?.let { file -> PickedDocument(file.name, file.readBytes()) }
+                                        val picked = pdfs.firstOrNull()?.let { file ->
+                                            PickedDocument(file.name, file.readBytes(), file.absolutePath)
+                                        }
                                         val note = when {
                                             picked == null -> "仅支持打开 PDF 文档，请拖入扩展名为 .pdf 的文件。"
                                             files.size > 1 -> "一次仅打开一个文件，已打开「${picked.displayName}」。"
@@ -344,6 +443,8 @@ fun main(args: Array<String>) {
             }
         }
     } finally {
+        runCatching { openRequestServer?.close() }
+        runCatching { File(lockDir, "open-port").delete() }
         runCatching { instanceLock?.release() }
         runCatching { channel?.close() }
     }

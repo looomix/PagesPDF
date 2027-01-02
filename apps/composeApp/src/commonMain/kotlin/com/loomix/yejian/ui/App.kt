@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -29,6 +31,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
@@ -58,6 +69,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -70,6 +82,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -90,12 +103,15 @@ import com.loomix.yejian.PlatformHorizontalScrollbar
 import com.loomix.yejian.PlatformLazyVerticalScrollbar
 import com.loomix.yejian.PlatformVerticalScrollbar
 import com.loomix.yejian.decodeImageBitmap
+import com.loomix.yejian.isExistingFile
 import com.loomix.yejian.loadPreference
+import com.loomix.yejian.removePreference
 import com.loomix.yejian.rememberDocumentPicker
 import com.loomix.yejian.savePreference
 import com.loomix.yejian.rememberSaveDocumentPicker
 import com.loomix.yejian.core.AnnotationItem
 import com.loomix.yejian.core.EncryptionRequest
+import com.loomix.yejian.core.OcrTextLine
 import com.loomix.yejian.core.OutlineEntry
 import com.loomix.yejian.core.PdfDocument
 import com.loomix.yejian.core.SearchHit
@@ -112,24 +128,30 @@ import kotlin.math.roundToInt
 
 private const val PT_TO_DP = 96f / 72f
 
-private fun initialZoomModeFromSettings(label: String): ZoomMode = when (label) {
-    "适合宽度" -> ZoomMode.FitWidth
-    "实际大小" -> ZoomMode.Actual
-    "100%", "125%", "150%" -> ZoomMode.Percent
+private fun percentFromZoomLabel(label: String): Float? =
+    label.takeIf { it.endsWith("%") }?.removeSuffix("%")?.trim()?.toFloatOrNull()
+        ?.takeIf { it > 0f }?.div(100f)?.coerceIn(0.25f, 4f)
+
+private fun initialZoomModeFromSettings(label: String): ZoomMode = when {
+    label == "适合宽度" -> ZoomMode.FitWidth
+    label == "实际大小" -> ZoomMode.Actual
+    percentFromZoomLabel(label) != null -> ZoomMode.Percent
     else -> ZoomMode.FitPage
 }
 
-private fun initialZoomFromSettings(label: String): Float = when (label) {
-    "100%" -> 1f
-    "125%" -> 1.25f
-    "150%" -> 1.5f
-    else -> 1f
+private fun initialZoomFromSettings(label: String): Float = percentFromZoomLabel(label) ?: 1f
+
+private fun zoomSettingLabel(controller: ReaderController): String = when (controller.zoomMode) {
+    ZoomMode.FitWidth -> "适合宽度"
+    ZoomMode.FitPage -> "适合页面"
+    ZoomMode.Actual -> "实际大小"
+    ZoomMode.Percent -> "${(controller.zoom * 100f).roundToInt()}%"
 }
 
 private fun canvasBackgroundFromSettings(label: String): Color = when (label) {
     "护眼绿" -> Color(0xFFE3EDD9)
     "柔和灰" -> Color(0xFFE2E5E8)
-    "夜间" -> Color(0xFF2B2E33)
+    "夜间", "深灰画布" -> Color(0xFF2B2E33)
     else -> PaperDeep
 }
 
@@ -181,8 +203,6 @@ private sealed interface PageRenderState {
     data class Error(val message: String) : PageRenderState
 }
 
-private data class RecentDocument(val name: String, val path: String)
-
 @Composable
 fun App(
     initialPath: String? = null,
@@ -214,18 +234,35 @@ fun App(
         var pendingSaveExit by remember { mutableStateOf(false) }
         var pendingPassword by remember { mutableStateOf<PendingProtectedOpen?>(null) }
         var passwordError by remember { mutableStateOf<String?>(null) }
-        var recentDocuments by remember { mutableStateOf<List<RecentDocument>>(emptyList()) }
+        var openedEncrypted by remember { mutableStateOf(false) }
+        var documentIdentity by remember { mutableStateOf("") }
+        var recentDocuments by remember {
+            mutableStateOf(
+                decodeRecentDocuments(loadPreference("recent.v1")).map { item ->
+                    item.copy(available = item.path.isBlank() || isExistingFile(item.path))
+                },
+            )
+        }
         var undoStack by remember { mutableStateOf<List<ByteArray>>(emptyList()) }
         var redoStack by remember { mutableStateOf<List<ByteArray>>(emptyList()) }
+        var historyBusy by remember { mutableStateOf(false) }
 
         fun recordRecent(name: String, path: String?) {
             val cleanName = name.ifBlank { "未命名.pdf" }
             val cleanPath = path.orEmpty()
-            recentDocuments = (listOf(RecentDocument(cleanName, cleanPath)) +
+            val available = cleanPath.isBlank() || isExistingFile(cleanPath)
+            recentDocuments = (listOf(RecentDocument(cleanName, cleanPath, available)) +
                 recentDocuments.filterNot { it.name == cleanName && it.path == cleanPath })
                 .take(12)
         }
 
+        fun removeRecent(item: RecentDocument) {
+            recentDocuments = recentDocuments.filterNot { it.name == item.name && it.path == item.path }
+        }
+
+        LaunchedEffect(recentDocuments) {
+            savePreference("recent.v1", encodeRecentDocuments(recentDocuments))
+        }
         LaunchedEffect(documentDirty) { onDirtyChanged(documentDirty) }
         LaunchedEffect(documentName) { onDocumentNameChanged(documentName) }
 
@@ -244,48 +281,71 @@ fun App(
         val captureDocumentBytes: () -> ByteArray? = {
             document?.let { current -> runCatching { current.bytes() }.getOrNull() }
         }
-        val onEditApplied: (PdfDocument) -> Unit = { updated ->
-            captureDocumentBytes()?.let { snapshot ->
-                undoStack = (undoStack + snapshot).takeLast(10)
+        // 编辑结果回传：在后台线程抓取旧文档快照，避免大文档切换时卡住界面；快照受步数与总字节双重限制。
+        val onEditApplied: suspend (PdfDocument) -> Unit = { updated ->
+            val previous = document
+            val snapshot = previous?.let { old ->
+                withContext(Dispatchers.Default) { runCatching { old.bytes() }.getOrNull() }
+            }
+            if (snapshot != null) {
+                undoStack = pushUndoSnapshot(undoStack, snapshot)
                 redoStack = emptyList()
             }
             documentDirty = true
             replaceDocument(updated)
         }
-        val undoDocument: () -> Unit = {
-            val snapshot = undoStack.lastOrNull()
+        fun applyHistory(restoreFromUndo: Boolean) {
+            if (historyBusy) return
+            val label = if (restoreFromUndo) "撤销" else "重做"
+            val snapshot = if (restoreFromUndo) undoStack.lastOrNull() else redoStack.lastOrNull()
             if (snapshot == null) {
-                noticeMessage = "没有可撤销的操作"
-            } else {
-                runCatching { PdfDocument.openBytes(snapshot) }.onSuccess { restored ->
-                    captureDocumentBytes()?.let { current -> redoStack = (redoStack + current).takeLast(10) }
-                    undoStack = undoStack.dropLast(1)
+                noticeMessage = if (restoreFromUndo) "没有可撤销的操作" else "没有可重做的操作"
+                return
+            }
+            historyBusy = true
+            val currentDoc = document
+            scope.launch {
+                val result = withContext(Dispatchers.Default) {
+                    runCatching {
+                        val restored = PdfDocument.openBytes(snapshot)
+                        val currentBytes = currentDoc?.let { runCatching { it.bytes() }.getOrNull() }
+                        restored to currentBytes
+                    }
+                }
+                result.onSuccess { (restored, currentBytes) ->
+                    if (restoreFromUndo) {
+                        if (currentBytes != null) redoStack = pushUndoSnapshot(redoStack, currentBytes)
+                        undoStack = undoStack.dropLast(1)
+                        noticeMessage = "已撤销上一步操作"
+                    } else {
+                        if (currentBytes != null) undoStack = pushUndoSnapshot(undoStack, currentBytes)
+                        redoStack = redoStack.dropLast(1)
+                        noticeMessage = "已重做上一步操作"
+                    }
                     documentDirty = true
                     replaceDocument(restored)
-                    noticeMessage = "已撤销上一步操作"
-                }.onFailure { errorMessage = "撤销失败：${it.message ?: it}" }
+                }.onFailure { failure ->
+                    errorMessage = userFriendlyFailure(label, failure)
+                }
+                historyBusy = false
             }
         }
-        val redoDocument: () -> Unit = {
-            val snapshot = redoStack.lastOrNull()
-            if (snapshot == null) {
-                noticeMessage = "没有可重做的操作"
-            } else {
-                runCatching { PdfDocument.openBytes(snapshot) }.onSuccess { restored ->
-                    captureDocumentBytes()?.let { current -> undoStack = (undoStack + current).takeLast(10) }
-                    redoStack = redoStack.dropLast(1)
-                    documentDirty = true
-                    replaceDocument(restored)
-                    noticeMessage = "已重做上一步操作"
-                }.onFailure { errorMessage = "重做失败：${it.message ?: it}" }
-            }
-        }
+        val undoDocument: () -> Unit = { applyHistory(true) }
+        val redoDocument: () -> Unit = { applyHistory(false) }
 
-        fun finishOpenSuccess(opened: PdfDocument, displayName: String, sourcePath: String? = null) {
+        fun finishOpenSuccess(
+            opened: PdfDocument,
+            displayName: String,
+            sourcePath: String? = null,
+            identity: String = if (!sourcePath.isNullOrBlank()) "path:$sourcePath" else "name:$displayName",
+            encrypted: Boolean = false,
+        ) {
             documentEpoch += 1
             documentDirty = false
             undoStack = emptyList()
             redoStack = emptyList()
+            openedEncrypted = encrypted
+            documentIdentity = identity
             encryptionRequest = null
             replaceDocument(opened)
             documentName = displayName
@@ -317,7 +377,8 @@ fun App(
                 result.onSuccess { opened ->
                     pendingPassword = null
                     passwordError = null
-                    finishOpenSuccess(opened, picked.displayName, picked.path)
+                    val identity = if (!picked.path.isNullOrBlank()) "path:${picked.path}" else "name:${picked.displayName}:size:${picked.bytes.size}"
+                    finishOpenSuccess(opened, picked.displayName, picked.path, identity = identity, encrypted = password != null)
                 }.onFailure { failure ->
                     if (isPasswordFailure(failure)) {
                         if (password != null) {
@@ -355,7 +416,8 @@ fun App(
                 result.onSuccess { opened ->
                     pendingPassword = null
                     passwordError = null
-                    finishOpenSuccess(opened, pending.displayName, pending.path)
+                    val identity = if (!pending.path.isNullOrBlank()) "path:${pending.path}" else "name:${pending.displayName}:size:${pending.bytes?.size ?: 0}"
+                    finishOpenSuccess(opened, pending.displayName, pending.path, identity = identity, encrypted = true)
                 }.onFailure { failure ->
                     if (isPasswordFailure(failure)) {
                         passwordError = "密码不正确，请重新输入。"
@@ -389,6 +451,8 @@ fun App(
                 documentDirty = false
                 val savedName = saved.substringAfterLast('/').substringAfterLast('\\')
                 if (savedName.isNotBlank()) documentName = savedName
+                recordRecent(savedName.ifBlank { documentName }, saved)
+                if (openedEncrypted && encryptionRequest == null) openedEncrypted = false
                 if (pendingSaveExit) {
                     pendingSaveExit = false
                     onSaveAndExitResult(true)
@@ -427,8 +491,12 @@ fun App(
             val previous = document
             document = null
             documentName = ""
+            documentIdentity = ""
             documentDirty = false
+            openedEncrypted = false
             encryptionRequest = null
+            undoStack = emptyList()
+            redoStack = emptyList()
             noticeMessage = null
             saveCurrent = null
             previous?.let { runCatching { it.close() } }
@@ -448,6 +516,13 @@ fun App(
             val path = recent.path
             if (path.isBlank()) {
                 requestOpenPicker()
+                return
+            }
+            if (!isExistingFile(path)) {
+                recentDocuments = recentDocuments.map {
+                    if (it.path == path && it.name == recent.name) it.copy(available = false) else it
+                }
+                errorMessage = "无法打开「${recent.name}」：文件不存在或已被移动，已标记为不可用。"
                 return
             }
             fun openNow() {
@@ -524,7 +599,7 @@ fun App(
                 }
                 isOpening = false
                 result.onSuccess { opened ->
-                    finishOpenSuccess(opened, name)
+                    finishOpenSuccess(opened, name, identity = "name:$name:size:${initialBytes.size}")
                 }.onFailure { failure ->
                     if (isPasswordFailure(failure)) {
                         requestPasswordFor(PendingProtectedOpen(name, null, initialBytes))
@@ -543,7 +618,7 @@ fun App(
             }
             isOpening = false
             result.onSuccess { opened ->
-                finishOpenSuccess(opened, displayName, path)
+                finishOpenSuccess(opened, displayName, path, identity = "path:$path")
             }.onFailure { failure ->
                 if (isPasswordFailure(failure)) {
                     requestPasswordFor(PendingProtectedOpen(displayName, path, null))
@@ -553,7 +628,7 @@ fun App(
             }
         }
 
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Paper)
@@ -584,22 +659,16 @@ fun App(
                     }
                 },
         ) {
-            val bannerText = errorMessage ?: noticeMessage
-            if (bannerText != null) {
-                ErrorBanner(
-                    text = bannerText,
-                    isError = errorMessage != null,
-                    onDismiss = {
-                        errorMessage = null
-                        noticeMessage = null
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
-                )
-            }
-            Box(Modifier.fillMaxWidth().weight(1f)) {
+            Box(Modifier.fillMaxSize()) {
                 val current = document
                 if (current == null) {
-                    EmptyState(isOpening = isOpening, onOpen = pickDocument)
+                    EmptyState(
+                        isOpening = isOpening,
+                        onOpen = pickDocument,
+                        recentDocuments = recentDocuments,
+                        onOpenRecent = { openRecentDocument(it) },
+                        onRemoveRecent = { removeRecent(it) },
+                    )
                 } else {
                     key(documentEpoch) {
                         ReaderScreen(
@@ -614,12 +683,17 @@ fun App(
                             onCloseDocument = { requestCloseDocument() },
                             recentDocuments = recentDocuments,
                             onOpenRecent = { openRecentDocument(it) },
+                            onRemoveRecent = { removeRecent(it) },
                             onSaveHandlerReady = { handler -> saveCurrent = handler },
                             encryptionRequest = encryptionRequest,
                             onEncryptRequested = { request ->
                                 encryptionRequest = request
                                 documentDirty = true
                             },
+                            sourceWasEncrypted = openedEncrypted,
+                            documentIdentity = documentIdentity,
+                            canUndo = undoStack.isNotEmpty() && !historyBusy,
+                            canRedo = redoStack.isNotEmpty() && !historyBusy,
                         )
                     }
                 }
@@ -644,6 +718,22 @@ fun App(
                         }
                     }
                 }
+            }
+            val bannerText = errorMessage ?: noticeMessage
+            if (bannerText != null) {
+                ErrorBanner(
+                    text = bannerText,
+                    isError = errorMessage != null,
+                    onDismiss = {
+                        errorMessage = null
+                        noticeMessage = null
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, top = 8.dp)
+                        .zIndex(10f),
+                )
             }
         }
         if (showUnsavedOpen) {
@@ -748,58 +838,156 @@ fun App(
 }
 
 @Composable
-private fun EmptyState(isOpening: Boolean, onOpen: () -> Unit) {
+private fun EmptyState(
+    isOpening: Boolean,
+    onOpen: () -> Unit,
+    recentDocuments: List<RecentDocument> = emptyList(),
+    onOpenRecent: (RecentDocument) -> Unit = {},
+    onRemoveRecent: (RecentDocument) -> Unit = {},
+) {
     Box(
         modifier = Modifier.fillMaxSize().background(PaperDeep)
             .verticalScroll(rememberScrollState()).padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            shape = RoundedCornerShape(8.dp),
+            shape = RoundedCornerShape(UiRadii.Dialog),
             color = Color.White,
             border = androidx.compose.foundation.BorderStroke(1.dp, DividerColor),
             shadowElevation = 2.dp,
         ) {
             Column(
-                modifier = Modifier.widthIn(max = 500.dp).padding(horizontal = 40.dp, vertical = 32.dp),
+                modifier = Modifier.widthIn(max = 600.dp).padding(horizontal = 36.dp, vertical = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                BrandLogo(56.dp)
-                Spacer(Modifier.height(13.dp))
-                Text("PagesPDF", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                Spacer(Modifier.height(6.dp))
+                BrandLogo(60.dp)
+                Spacer(Modifier.height(12.dp))
+                Text("PagesPDF", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                Spacer(Modifier.height(5.dp))
                 Text(
-                    text = "完全离线的 PDF 阅读与整理工具",
+                    text = "完全离线的 PDF 阅读与整理工作台",
                     fontSize = 13.sp,
                     color = InkSoft,
                 )
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(18.dp))
                 AppButton(
                     text = if (isOpening) "正在打开…" else "打开 PDF 文件",
                     onClick = onOpen,
                     style = AppButtonStyle.Primary,
                     enabled = !isOpening,
-                    height = 36.dp,
+                    height = 38.dp,
                     leadingIcon = PdfIcon.Open,
                 )
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     text = "也可以把 PDF 直接拖进窗口打开",
                     fontSize = 12.sp,
                     color = InkSoft,
                     textAlign = TextAlign.Center,
-                    lineHeight = 18.sp,
                 )
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(18.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    WelcomeStep("1", "打开文档", "拖入文件或点击上方按钮", Modifier.weight(1f))
+                    WelcomeStep("2", "阅读定位", "缩略图、目录、搜索、缩放", Modifier.weight(1f))
+                    WelcomeStep("3", "整理导出", "批注、合并、转换离线完成", Modifier.weight(1f))
+                }
+                if (recentDocuments.isNotEmpty()) {
+                    Spacer(Modifier.height(16.dp))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(DividerSoft))
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "最近打开",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = InkSoft,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    recentDocuments.take(5).forEach { item ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f).appClickable(
+                                    onClick = { if (!isOpening) onOpenRecent(item) },
+                                    enabled = !isOpening && item.available,
+                                    shape = RoundedCornerShape(UiRadii.Control),
+                                ).padding(horizontal = 6.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                PdfIcon(
+                                    PdfIcon.Pages,
+                                    tint = if (item.available) Accent else InkFaint,
+                                    size = 15.dp,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        item.name,
+                                        fontSize = 12.sp,
+                                        color = if (item.available) Ink else InkFaint,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = if (item.available) item.path.ifBlank { "本次会话打开的文档" } else "文件不存在或已被移动",
+                                        fontSize = 10.5.sp,
+                                        color = if (item.available) InkFaint else WarningTone,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (!item.available) {
+                                Text(
+                                    "移除",
+                                    fontSize = 11.sp,
+                                    color = Seal,
+                                    modifier = Modifier.appClickable(
+                                        onClick = { onRemoveRecent(item) },
+                                        shape = RoundedCornerShape(UiRadii.Control),
+                                    ).padding(horizontal = 8.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
                 Text(
-                    text = "文档只在本机处理，不上传、无账号、无广告。",
-                    fontSize = 12.sp,
+                    text = "文档只在本机处理：不上传、无账号、无需联网。",
+                    fontSize = 11.5.sp,
                     color = InkSoft,
                     textAlign = TextAlign.Center,
-                    lineHeight = 18.sp,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun WelcomeStep(number: String, title: String, detail: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.background(RibbonSurface, RoundedCornerShape(UiRadii.Card))
+            .border(1.dp, DividerSoft, RoundedCornerShape(UiRadii.Card))
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier.size(17.dp).background(AccentSoft, RoundedCornerShape(9.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(number, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Accent)
+            }
+            Spacer(Modifier.width(5.dp))
+            Text(title, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = Ink)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(detail, fontSize = 10.sp, lineHeight = 14.sp, color = InkSoft, textAlign = TextAlign.Center)
     }
 }
 
@@ -812,6 +1000,14 @@ private fun ErrorBanner(
 ) {
     var expanded by remember(text) { mutableStateOf(false) }
     var canExpand by remember(text) { mutableStateOf(false) }
+    var copied by remember(text) { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
     val background = if (isError) DangerSoft else Color.White
     val border = if (isError) DangerBorder else DividerColor
     val foreground = if (isError) Seal else Ink
@@ -847,17 +1043,40 @@ private fun ErrorBanner(
                         }
                     },
                 )
-                if (canExpand) {
-                    Text(
-                        text = if (expanded) "收起" else "展开全文",
-                        fontSize = 11.sp,
-                        color = Accent,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .padding(top = 3.dp)
-                            .appClickable(onClick = { expanded = !expanded }, shape = RoundedCornerShape(3.dp))
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                    )
+                if (canExpand || isError) {
+                    Row(
+                        modifier = Modifier.padding(top = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (canExpand) {
+                            Text(
+                                text = if (expanded) "收起" else "展开全文",
+                                fontSize = 11.sp,
+                                color = Accent,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .appClickable(onClick = { expanded = !expanded }, shape = RoundedCornerShape(3.dp))
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (isError) {
+                            Text(
+                                text = if (copied) "已复制详情" else "复制详情",
+                                fontSize = 11.sp,
+                                color = Accent,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .appClickable(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(text))
+                                            copied = true
+                                        },
+                                        shape = RoundedCornerShape(3.dp),
+                                    )
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                 }
             }
             Spacer(Modifier.width(6.dp))
@@ -894,7 +1113,7 @@ private fun ReaderScreen(
     document: PdfDocument,
     documentName: String,
     isDirty: Boolean = false,
-    onDocumentReplaced: (PdfDocument) -> Unit,
+    onDocumentReplaced: suspend (PdfDocument) -> Unit,
     onUndo: () -> Unit = {},
     onRedo: () -> Unit = {},
     onSave: (String, ByteArray) -> Unit,
@@ -902,24 +1121,35 @@ private fun ReaderScreen(
     onCloseDocument: () -> Unit = {},
     recentDocuments: List<RecentDocument> = emptyList(),
     onOpenRecent: (RecentDocument) -> Unit = {},
+    onRemoveRecent: (RecentDocument) -> Unit = {},
     onSaveHandlerReady: (() -> Unit) -> Unit = {},
     encryptionRequest: EncryptionRequest? = null,
     onEncryptRequested: (EncryptionRequest) -> Unit = {},
+    sourceWasEncrypted: Boolean = false,
+    documentIdentity: String = "",
+    canUndo: Boolean = false,
+    canRedo: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val pageCount = remember(document) { runCatching { document.pageCount }.getOrDefault(0) }
+    val positionKey = remember(documentIdentity) { readingPositionKey(documentIdentity) }
+    val viewPreferenceKey = remember(documentIdentity) { stablePreferenceKey("viewPrefs", documentIdentity) }
     val rememberReadingPosition = remember(document) { PagesPdfSettings.current.rememberPosition }
-    val restoredPage = remember(document, documentName) {
+    val restoredPage = remember(document, documentIdentity) {
         if (rememberReadingPosition) {
-            loadPreference("lastPage:$documentName")?.toIntOrNull()?.coerceIn(0, (pageCount - 1).coerceAtLeast(0)) ?: 0
+            loadPreference(positionKey)?.toIntOrNull()?.coerceIn(0, (pageCount - 1).coerceAtLeast(0)) ?: 0
         } else {
             0
         }
     }
+    val savedViewPreference = remember(documentIdentity) {
+        if (PagesPdfSettings.current.recordCloseSettings) loadPreference(viewPreferenceKey) else null
+    }
     var lastPage by remember { mutableStateOf(restoredPage) }
     var toast by remember { mutableStateOf<String?>(null) }
     var activeTool by remember { mutableStateOf<ToolDialog?>(null) }
+    var showPlaintextSavePrompt by remember { mutableStateOf(false) }
     var showPageJump by remember { mutableStateOf(false) }
     var presentationMode by remember { mutableStateOf(false) }
     var searchRequest by remember { mutableStateOf(0) }
@@ -945,6 +1175,10 @@ private fun ReaderScreen(
             onSave = onSave,
             initialPage = lastPage,
             onNotice = { toast = it },
+            onPlaintextSaveRequested = { showPlaintextSavePrompt = true },
+            sourceWasEncrypted = sourceWasEncrypted,
+            initialZoomOverride = savedViewPreference?.substringBefore('|')?.takeIf { it.isNotBlank() },
+            initialLayoutOverride = savedViewPreference?.substringAfter('|', "")?.takeIf { it.isNotBlank() },
         )
     }
     LaunchedEffect(density.density) {
@@ -953,7 +1187,17 @@ private fun ReaderScreen(
     LaunchedEffect(controller, controller.pageIndex) {
         lastPage = controller.pageIndex
         if (PagesPdfSettings.current.rememberPosition) {
-            savePreference("lastPage:$documentName", controller.pageIndex.toString())
+            savePreference(positionKey, controller.pageIndex.toString())
+            val (keys, removed) = trimReadingPositionKeys(loadPreference("lastPageKeys.v1"), positionKey)
+            savePreference("lastPageKeys.v1", keys)
+            removed.forEach { removePreference(it) }
+        }
+    }
+    LaunchedEffect(controller, controller.zoomMode, controller.zoom, controller.pageColumns) {
+        if (PagesPdfSettings.current.recordCloseSettings) {
+            val zoomLabel = zoomSettingLabel(controller)
+            val layoutLabel = if (controller.pageColumns == 2) "双页" else "单页"
+            savePreference(viewPreferenceKey, "$zoomLabel|$layoutLabel")
         }
     }
     // 打开文档后的后台检查：签名验证与扫描件识别提示（完全离线，不阻塞阅读）。
@@ -976,6 +1220,9 @@ private fun ReaderScreen(
     }
     LaunchedEffect(controller, encryptionRequest) {
         controller.encryptionRequest = encryptionRequest
+    }
+    LaunchedEffect(controller, sourceWasEncrypted) {
+        controller.sourceWasEncrypted = sourceWasEncrypted
     }
     LaunchedEffect(controller, documentName) {
         controller.updateDocumentName(documentName)
@@ -1006,8 +1253,8 @@ private fun ReaderScreen(
             .fillMaxSize()
             .focusRequester(focusRequester)
             .focusable()
-            .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            .onKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when {
                     event.key == Key.Escape && presentationMode -> {
                         presentationMode = false; true
@@ -1063,9 +1310,12 @@ private fun ReaderScreen(
                     onCloseDocument = onCloseDocument,
                     recentDocuments = recentDocuments,
                     onOpenRecent = onOpenRecent,
+                    onRemoveRecent = onRemoveRecent,
                     searchRequest = searchRequest,
                     onUndo = onUndo,
                     onRedo = onRedo,
+                    canUndo = canUndo,
+                    canRedo = canRedo,
                     presentationMode = presentationMode,
                     onPresentationModeChange = { presentationMode = it },
                 )
@@ -1097,7 +1347,7 @@ private fun ReaderScreen(
                 onApplied = { updated, message ->
                     activeTool = null
                     toast = message
-                    controller.onDocumentReplacedCallback(updated)
+                    scope.launch { controller.applyToolResult(updated) }
                 },
                 onSave = saveExport,
                 onGoToPage = { page ->
@@ -1110,6 +1360,36 @@ private fun ReaderScreen(
                     onEncryptRequested(request)
                 },
             )
+        }
+        if (showPlaintextSavePrompt) {
+            DialogShell(
+                title = "另存为未加密副本？",
+                onDismiss = { showPlaintextSavePrompt = false },
+                width = 500.dp,
+                footer = {
+                    AppButton("取消", { showPlaintextSavePrompt = false })
+                    AppButton("去设置加密", {
+                        showPlaintextSavePrompt = false
+                        activeTool = ToolDialog.Encrypt
+                    })
+                    AppButton("继续另存为未加密副本", {
+                        showPlaintextSavePrompt = false
+                        controller.saveAs(allowPlaintext = true)
+                    }, style = AppButtonStyle.Primary)
+                },
+            ) {
+                InfoCard(
+                    "当前文档打开时受密码保护，但尚未设置新的加密参数。继续另存为会写出未加密副本，任何拿到文件的人都可以直接打开。",
+                    tone = WarningTone,
+                )
+                Text(
+                    "如需保持保护，请选择「去设置加密」设置打开密码后再另存为；也可以先另存为未加密副本再自行处理。",
+                    fontSize = 12.sp,
+                    color = InkSoft,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+            }
         }
         if (showPageJump) {
             PageJumpDialog(
@@ -1171,11 +1451,17 @@ private class ReaderController(
     private val scope: CoroutineScope,
     val pageCount: Int,
     documentName: String,
-    private val onDocumentReplaced: (PdfDocument) -> Unit,
+    private val onDocumentReplaced: suspend (PdfDocument) -> Unit,
     private val onSave: (String, ByteArray) -> Unit,
     initialPage: Int = 0,
     private val onNotice: (String) -> Unit = {},
+    private val onPlaintextSaveRequested: () -> Unit = {},
+    sourceWasEncrypted: Boolean = false,
+    initialZoomOverride: String? = null,
+    initialLayoutOverride: String? = null,
 ) {
+    /** 打开来源是否带密码保护；另存为已加密副本或未加密副本后会同步刷新。 */
+    var sourceWasEncrypted: Boolean = sourceWasEncrypted
     var pageIndex by mutableStateOf(0)
         private set
     var selectedPages by mutableStateOf<Set<Int>>(emptySet())
@@ -1190,9 +1476,15 @@ private class ReaderController(
         selectedPages = emptySet()
     }
 
-    /** 缩略图拖拽排序：把 [from] 页移动到 [to] 页位置。 */
+    /** 缩略图拖拽排序：把 [from] 页移动到 [to] 页位置；与其它文档任务互斥，失败时保留原文档。 */
     fun movePage(from: Int, to: Int) {
         if (from == to || from !in 0 until pageCount || to !in 0 until pageCount) return
+        if (toolsBusy) {
+            onNotice("当前有文档处理任务正在进行，请稍后再调整页序")
+            return
+        }
+        toolsBusy = true
+        val previousSelection = selectedPages
         val order = (0 until pageCount).toMutableList()
         val moved = order.removeAt(from)
         order.add(to, moved)
@@ -1201,11 +1493,20 @@ private class ReaderController(
                 runCatching { document.reordered(order) }
             }
             outcome.onSuccess { updated ->
-                onDocumentReplaced(updated)
-                onNotice("已将第 ${from + 1} 页移动到第 ${to + 1} 页")
+                try {
+                    onDocumentReplaced(updated)
+                    selectedPages = previousSelection
+                    onNotice("已将第 ${from + 1} 页移动到第 ${to + 1} 页")
+                } catch (failure: Throwable) {
+                    if (failure is CancellationException) throw failure
+                    runCatching { updated.close() }
+                    onNotice(userFriendlyFailure("调整页序", failure))
+                }
             }.onFailure { failure ->
-                onNotice("调整页序失败：${failure.message ?: failure}")
+                if (failure is CancellationException) throw failure
+                onNotice(userFriendlyFailure("调整页序", failure))
             }
+            toolsBusy = false
         }
     }
 
@@ -1217,18 +1518,37 @@ private class ReaderController(
     var isDirty by mutableStateOf(false)
         private set
 
-    val onDocumentReplacedCallback: (PdfDocument) -> Unit = onDocumentReplaced
+    val onDocumentReplacedCallback: suspend (PdfDocument) -> Unit = onDocumentReplaced
     val documentFileName: String
         get() = documentName
     val saveDocumentCallback: (String, ByteArray) -> Unit
         get() = onSave
 
+    /** 工具对话框返回的结果也走互斥检查，避免与页序调整等后台任务并发写文档状态。 */
+    suspend fun applyToolResult(updated: PdfDocument) {
+        if (toolsBusy) {
+            runCatching { updated.close() }
+            onNotice("当前有其他文档处理任务正在运行，请稍后再试")
+            return
+        }
+        toolsBusy = true
+        try {
+            onDocumentReplaced(updated)
+        } catch (failure: Throwable) {
+            if (failure is CancellationException) throw failure
+            runCatching { updated.close() }
+            onNotice(userFriendlyFailure("应用修改", failure))
+        } finally {
+            toolsBusy = false
+        }
+    }
+
     private val initialSettings = PagesPdfSettings.current
-    var pageColumns by mutableStateOf(if (initialSettings.pageLayout == "双页") 2 else 1)
+    var pageColumns by mutableStateOf(if ((initialLayoutOverride ?: initialSettings.pageLayout) == "双页") 2 else 1)
         private set
-    var zoom by mutableStateOf(initialZoomFromSettings(initialSettings.zoomRatio))
+    var zoom by mutableStateOf(initialZoomFromSettings(initialZoomOverride ?: initialSettings.zoomRatio))
         private set
-    var zoomMode by mutableStateOf(initialZoomModeFromSettings(initialSettings.zoomRatio))
+    var zoomMode by mutableStateOf(initialZoomModeFromSettings(initialZoomOverride ?: initialSettings.zoomRatio))
         private set
     var pageWidthPt by mutableStateOf(0f)
         private set
@@ -1268,8 +1588,13 @@ private class ReaderController(
         private set
     var textError by mutableStateOf<String?>(null)
         private set
+    var textProgress by mutableStateOf<String?>(null)
+        private set
+    var textCancelled by mutableStateOf(false)
+        private set
 
     var query by mutableStateOf("")
+        private set
     var hits by mutableStateOf<List<SearchHit>>(emptyList())
         private set
     var searching by mutableStateOf(false)
@@ -1278,6 +1603,16 @@ private class ReaderController(
         private set
     var searchError by mutableStateOf<String?>(null)
         private set
+    var searchProgress by mutableStateOf<String?>(null)
+        private set
+    var searchCancelled by mutableStateOf(false)
+        private set
+    var searchFocusRequest by mutableStateOf(0)
+        private set
+
+    fun requestSearchFocus() {
+        searchFocusRequest += 1
+    }
 
     var outline by mutableStateOf<List<OutlineEntry>?>(null)
         private set
@@ -1307,6 +1642,7 @@ private class ReaderController(
     private var saveJob: Job? = null
     private var textJob: Job? = null
     private var searchJob: Job? = null
+    private var searchGeneration = 0
 
     init {
         if (pageCount > 0) {
@@ -1506,79 +1842,151 @@ private class ReaderController(
         if (text != null || textLoading) return
         textLoading = true
         textError = null
+        textCancelled = false
+        textProgress = null
         textJob = scope.launch {
             try {
-                text = withContext(Dispatchers.Default) {
-                    val plain = document.extractText()
-                    if (plain.isNotBlank()) {
-                        plain
-                    } else {
-                        // 扫描件自动回退：对无文字层的页面做一次较轻量的离线 OCR，供文本面板直接查看。
-                        val scannedPages = runCatching { document.scanReport().needsOcrPages }.getOrDefault(emptyList()).take(50)
-                        val ocr = if (scannedPages.isEmpty()) emptyList() else runCatching {
-                            document.ocrText(scannedPages, 200.0, "zh-cn", 0.5)
-                        }.getOrDefault(emptyList())
-                        if (ocr.isEmpty()) plain else ocr.groupBy { it.pageIndex }.toSortedMap().entries.joinToString("\n\n") { (page, lines) ->
-                            "—— 第 ${page + 1} 页（OCR 自动识别）——\n" + lines.joinToString("\n") { it.text }
-                        }
-                    }
+                val plain = withContext(Dispatchers.Default) { document.extractText() }
+                if (plain.isNotBlank()) {
+                    text = plain
+                    return@launch
+                }
+                val scannedPages = withContext(Dispatchers.Default) {
+                    runCatching { document.scanReport().needsOcrPages }.getOrDefault(emptyList()).take(50)
+                }
+                if (scannedPages.isEmpty()) {
+                    text = plain
+                    return@launch
+                }
+                // 扫描件逐页 OCR：每页完成后刷新进度，可随时取消，页面再多也不会一次性占满内存。
+                val pagesWithText = mutableListOf<Pair<Int, List<OcrTextLine>>>()
+                scannedPages.forEachIndexed { index, page ->
+                    if (!isActive || textCancelled) return@launch
+                    textProgress = "正在识别第 ${page + 1} 页（${index + 1}/${scannedPages.size}）"
+                    val lines = runCatching {
+                        withContext(Dispatchers.Default) { document.ocrText(listOf(page), 200.0, "zh-cn", 0.5) }
+                    }.getOrDefault(emptyList())
+                    if (lines.isNotEmpty()) pagesWithText += page to lines
+                }
+                if (textCancelled) return@launch
+                text = if (pagesWithText.isEmpty()) plain else pagesWithText.joinToString("\n\n") { (page, lines) ->
+                    "—— 第 ${page + 1} 页（OCR 自动识别）——\n" + lines.joinToString("\n") { it.text }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
-                textError = failure.message ?: failure.toString()
+                textError = userFriendlyFailure("提取文本", failure)
             } finally {
                 textLoading = false
+                textProgress = null
             }
         }
     }
 
+    fun cancelText() {
+        textCancelled = true
+        textJob?.cancel()
+        textLoading = false
+        textProgress = null
+    }
+
     fun retryText() {
         textError = null
+        text = null
         ensureText()
+    }
+
+    fun updateQuery(value: String) {
+        if (value == query) return
+        searchGeneration += 1
+        query = value
+        searchJob?.cancel()
+        searching = false
+        searchProgress = null
+        searchCancelled = false
+        hasSearched = false
+        searchError = null
+        hits = emptyList()
+    }
+
+    fun clearSearch() {
+        searchGeneration += 1
+        searchJob?.cancel()
+        query = ""
+        hits = emptyList()
+        hasSearched = false
+        searching = false
+        searchProgress = null
+        searchCancelled = false
+        searchError = null
+    }
+
+    fun cancelSearch() {
+        searchGeneration += 1
+        searchCancelled = true
+        searchJob?.cancel()
+        searching = false
+        searchProgress = null
+        if (query.isNotBlank()) hasSearched = true
     }
 
     fun submitSearch() {
         val term = query.trim()
+        val generation = ++searchGeneration
         searchJob?.cancel()
         if (term.isEmpty()) {
             hits = emptyList()
             hasSearched = true
             searchError = null
             searching = false
+            searchCancelled = false
+            searchProgress = null
             return
         }
         searching = true
         searchError = null
+        searchCancelled = false
+        searchProgress = null
+        hits = emptyList()
         searchJob = scope.launch {
             try {
-                hits = withContext(Dispatchers.Default) {
-                    val direct = document.search(term)
-                    if (direct.isNotEmpty()) {
-                        direct
-                    } else {
-                        // 扫描件自动回退：对无文字层页面做离线 OCR 后按关键词过滤，让扫描件也能直接搜索。
-                        val scannedPages = runCatching { document.scanReport().needsOcrPages }.getOrDefault(emptyList()).take(50)
-                        if (scannedPages.isEmpty()) {
-                            direct
-                        } else {
-                            runCatching {
-                                document.ocrText(scannedPages, 200.0, "zh-cn", 0.45)
-                                    .filter { it.text.contains(term, ignoreCase = true) }
-                                    .map { SearchHit(it.pageIndex, it.text) }
-                            }.getOrDefault(direct)
+                val direct = withContext(Dispatchers.Default) { document.search(term) }
+                if (generation != searchGeneration) return@launch
+                if (direct.isNotEmpty()) {
+                    hits = direct
+                } else {
+                    // 扫描件自动回退：逐页 OCR 后按页合并命中，避免重复 key 与页码偏一位。
+                    val scannedPages = withContext(Dispatchers.Default) {
+                        runCatching { document.scanReport().needsOcrPages }.getOrDefault(emptyList()).take(50)
+                    }
+                    if (generation != searchGeneration) return@launch
+                    if (scannedPages.isNotEmpty()) {
+                        val mergedHits = mutableListOf<SearchHit>()
+                        scannedPages.forEachIndexed { index, page ->
+                            if (!isActive || generation != searchGeneration) return@launch
+                            searchProgress = "正在识别第 ${page + 1} 页（${index + 1}/${scannedPages.size}）"
+                            val lines = runCatching {
+                                withContext(Dispatchers.Default) { document.ocrText(listOf(page), 200.0, "zh-cn", 0.45) }
+                            }.getOrDefault(emptyList())
+                            if (generation != searchGeneration) return@launch
+                            mergedHits += aggregateOcrSearchHits(lines, term)
                         }
+                        hits = mergedHits
                     }
                 }
                 hasSearched = true
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
+                if (generation != searchGeneration) return@launch
                 hits = emptyList()
                 hasSearched = true
-                searchError = failure.message ?: failure.toString()
+                searchError = userFriendlyFailure("搜索", failure)
             } finally {
-                searching = false
+                if (generation == searchGeneration) {
+                    searching = false
+                    searchProgress = null
+                }
             }
         }
     }
@@ -1592,7 +2000,7 @@ private class ReaderController(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
-                outlineError = failure.message ?: failure.toString()
+                outlineError = userFriendlyFailure("读取目录", failure)
             }
         }
     }
@@ -1607,7 +2015,7 @@ private class ReaderController(
                 throw cancelled
             } catch (failure: Throwable) {
                 annotations = emptyList()
-                annotationsError = failure.message ?: failure.toString()
+                annotationsError = userFriendlyFailure("读取批注", failure)
             }
         }
     }
@@ -1626,13 +2034,16 @@ private class ReaderController(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
-                if (target == linesPage) linesError = failure.message ?: failure.toString()
+                if (target == linesPage) linesError = userFriendlyFailure("分析文本位置", failure)
             }
         }
     }
 
     fun requestAnnotation(kind: String, line: TextLineBox, comment: String) {
-        if (annotating) return
+        if (annotating || toolsBusy) {
+            if (toolsBusy) onNotice("当前有文档处理任务正在进行，请稍后再试")
+            return
+        }
         annotating = true
         val page = pageIndex
         val bounds = when (kind) {
@@ -1640,18 +2051,28 @@ private class ReaderController(
             else -> floatArrayOf(line.x0, line.y0, line.x1, line.y1)
         }
         scope.launch {
-            val result = runCatching {
-                withContext(Dispatchers.Default) {
-                    document.withAnnotation(page, kind, bounds[0], bounds[1], bounds[2], bounds[3], comment)
+            try {
+                val result = runCatching {
+                    withContext(Dispatchers.Default) {
+                        document.withAnnotation(page, kind, bounds[0], bounds[1], bounds[2], bounds[3], comment)
+                    }
                 }
+                result.onSuccess { updated ->
+                    try {
+                        onNotice("已添加批注")
+                        onDocumentReplaced(updated)
+                    } catch (failure: Throwable) {
+                        if (failure is CancellationException) throw failure
+                        runCatching { updated.close() }
+                        onNotice(userFriendlyFailure("添加批注", failure))
+                    }
+                }.onFailure { failure ->
+                    if (failure is CancellationException) throw failure
+                    onNotice(userFriendlyFailure("添加批注", failure))
+                }
+            } finally {
+                annotating = false
             }
-            result.onSuccess { updated ->
-                onNotice("已添加批注")
-                onDocumentReplaced(updated)
-            }.onFailure { failure ->
-                onNotice("添加批注失败：${failure.message ?: failure}")
-            }
-            annotating = false
         }
     }
 
@@ -1659,15 +2080,24 @@ private class ReaderController(
         if (toolsBusy) return
         toolsBusy = true
         scope.launch {
-            val result = runCatching { withContext(Dispatchers.Default) { operation() } }
-            result.onSuccess { updated ->
-                onNotice("$label 完成")
-                onDocumentReplaced(updated)
-            }.onFailure { failure ->
-                if (failure is CancellationException) throw failure
-                onNotice("$label 失败：${failure.message ?: failure}")
+            try {
+                val result = runCatching { withContext(Dispatchers.Default) { operation() } }
+                result.onSuccess { updated ->
+                    try {
+                        onNotice("$label 完成")
+                        onDocumentReplaced(updated)
+                    } catch (failure: Throwable) {
+                        if (failure is CancellationException) throw failure
+                        runCatching { updated.close() }
+                        onNotice(userFriendlyFailure(label, failure))
+                    }
+                }.onFailure { failure ->
+                    if (failure is CancellationException) throw failure
+                    onNotice(userFriendlyFailure(label, failure))
+                }
+            } finally {
+                toolsBusy = false
             }
-            toolsBusy = false
         }
     }
 
@@ -1700,20 +2130,33 @@ private class ReaderController(
         if (toolsBusy) return
         toolsBusy = true
         scope.launch {
-            val result = runCatching { withContext(Dispatchers.Default) { operation() } }
-            result.onSuccess { updated ->
-                onNotice("$label 完成")
-                onDocumentReplaced(updated)
-            }.onFailure { failure ->
-                if (failure is CancellationException) throw failure
-                onNotice("$label 失败：${failure.message ?: failure}")
+            try {
+                val result = runCatching { withContext(Dispatchers.Default) { operation() } }
+                result.onSuccess { updated ->
+                    try {
+                        onNotice("$label 完成")
+                        onDocumentReplaced(updated)
+                    } catch (failure: Throwable) {
+                        if (failure is CancellationException) throw failure
+                        runCatching { updated.close() }
+                        onNotice(userFriendlyFailure(label, failure))
+                    }
+                }.onFailure { failure ->
+                    if (failure is CancellationException) throw failure
+                    onNotice(userFriendlyFailure(label, failure))
+                }
+            } finally {
+                toolsBusy = false
             }
-            toolsBusy = false
         }
     }
 
-    fun saveAs() {
+    fun saveAs(allowPlaintext: Boolean = false) {
         if (saveJob?.isActive == true) return
+        if (sourceWasEncrypted && encryptionRequest == null && !allowPlaintext) {
+            onPlaintextSaveRequested()
+            return
+        }
         saveJob = scope.launch {
             val result = runCatching {
                 withContext(Dispatchers.Default) {
@@ -1745,7 +2188,7 @@ private class ReaderController(
                 val suggested = "$stem$suffix.pdf"
                 onSave(suggested, bytes)
             }.onFailure { failure ->
-                onNotice("读取文档失败：${failure.message ?: failure}")
+                onNotice(userFriendlyFailure("读取文档", failure))
             }
         }
     }
@@ -1777,9 +2220,12 @@ private fun WideReader(
     onCloseDocument: () -> Unit = {},
     recentDocuments: List<RecentDocument> = emptyList(),
     onOpenRecent: (RecentDocument) -> Unit = {},
+    onRemoveRecent: (RecentDocument) -> Unit = {},
     searchRequest: Int = 0,
     onUndo: () -> Unit = {},
     onRedo: () -> Unit = {},
+    canUndo: Boolean = false,
+    canRedo: Boolean = false,
     presentationMode: Boolean = false,
     onPresentationModeChange: (Boolean) -> Unit = {},
 ) {
@@ -1841,6 +2287,7 @@ private fun WideReader(
             fileBackstageOpen = false
             sideTab = SidePanel.Search
             sidebarVisible = true
+            controller.requestSearchFocus()
         }
     }
     Column(Modifier.fillMaxSize().background(Panel)) {
@@ -1876,6 +2323,7 @@ private fun WideReader(
                     fileBackstageOpen = false
                     onOpenRecent(recent)
                 },
+                onRemoveRecent = onRemoveRecent,
             )
         } else {
             RibbonBar(
@@ -1905,6 +2353,8 @@ private fun WideReader(
                 },
                 onUndo = onUndo,
                 onRedo = onRedo,
+                canUndo = canUndo,
+                canRedo = canRedo,
             )
             DividerLine()
             Row(Modifier.fillMaxWidth().weight(1f)) {
@@ -1940,7 +2390,7 @@ private fun DocumentTabStrip(
     onCloseDocument: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().height(36.dp).background(Color(0xFF2D3036)),
+        modifier = Modifier.fillMaxWidth().height(36.dp).background(Color(0xFF2D3036)).padding(start = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -1959,8 +2409,12 @@ private fun DocumentTabStrip(
                 modifier = Modifier.weight(1f, fill = false),
             )
             if (dirty) {
-                Spacer(Modifier.width(2.dp))
-                Text("*", fontSize = 12.5.sp, color = Accent, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(5.dp))
+                AppTooltip("有未保存的修改") {
+                    Box(
+                        modifier = Modifier.size(7.dp).background(Accent, RoundedCornerShape(4.dp)),
+                    )
+                }
             }
             Spacer(Modifier.width(4.dp))
             AppTooltip("关闭文档") {
@@ -1998,6 +2452,7 @@ private fun FileBackstagePanel(
     onOpenConvert: () -> Unit,
     onCloseDocument: () -> Unit,
     onOpenRecent: (RecentDocument) -> Unit,
+    onRemoveRecent: (RecentDocument) -> Unit = {},
 ) {
     Row(Modifier.fillMaxSize().background(Color(0xFFFBFBFC))) {
         Column(
@@ -2020,17 +2475,16 @@ private fun FileBackstagePanel(
                 }
             }
             Spacer(Modifier.height(4.dp))
-            BackstageMenuItem("打开(O)", PdfIcon.Open) { onOpenDocument() }
-            BackstageMenuItem("保存(S)", PdfIcon.Save, enabled = controller.isDirty) { controller.saveAs() }
-            BackstageMenuItem("另存为(E)", PdfIcon.Save) { controller.saveAs() }
+            BackstageMenuItem("打开…", PdfIcon.Open) { onOpenDocument() }
+            BackstageMenuItem("另存为…", PdfIcon.Save) { controller.saveAs() }
             BackstageMenuDivider()
-            BackstageMenuItem("减小 PDF 大小", PdfIcon.Compress) { onOpenTool(ToolDialog.Compress) }
-            BackstageMenuItem("打印(P)", PdfIcon.Print) { onOpenTool(ToolDialog.Print) }
-            BackstageMenuItem("导出 PDF 为", PdfIcon.ImagesToPdf, trailingChevron = true) { onOpenConvert() }
+            BackstageMenuItem("减小 PDF 大小…", PdfIcon.Compress) { onOpenTool(ToolDialog.Compress) }
+            BackstageMenuItem("打印…", PdfIcon.Print) { onOpenTool(ToolDialog.Print) }
+            BackstageMenuItem("导出 PDF 为…", PdfIcon.ImagesToPdf, trailingChevron = true) { onOpenConvert() }
             BackstageMenuDivider()
-            BackstageMenuItem("文档属性(I)", PdfIcon.Info) { onOpenTool(ToolDialog.Properties) }
-            BackstageMenuItem("设置(C)", PdfIcon.Wrench) { onOpenTool(ToolDialog.Settings) }
-            BackstageMenuItem("帮助(H)", PdfIcon.About) { onOpenTool(ToolDialog.About) }
+            BackstageMenuItem("文档属性…", PdfIcon.Info) { onOpenTool(ToolDialog.Properties) }
+            BackstageMenuItem("设置…", PdfIcon.Wrench) { onOpenTool(ToolDialog.Settings) }
+            BackstageMenuItem("帮助…", PdfIcon.About) { onOpenTool(ToolDialog.About) }
             Spacer(Modifier.weight(1f))
             BackstageMenuDivider()
             BackstageMenuItem("关闭当前文档", PdfIcon.Close) { onCloseDocument() }
@@ -2056,8 +2510,9 @@ private fun FileBackstagePanel(
                         items(recentDocuments) { recent ->
                             BackstageRecentRow(
                                 recent = recent,
-                                current = recent.name == documentName.substringAfterLast('/').substringAfterLast('\\'),
+                                current = recent.available && recent.name == documentName.substringAfterLast('/').substringAfterLast('\\'),
                                 onClick = { onOpenRecent(recent) },
+                                onRemove = { onRemoveRecent(recent) },
                             )
                         }
                     }
@@ -2116,15 +2571,22 @@ private fun BackstageRecentRow(
     recent: RecentDocument,
     current: Boolean,
     onClick: () -> Unit,
+    onRemove: () -> Unit = {},
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().height(62.dp)
-            .appClickable(onClick = onClick, shape = RoundedCornerShape(0.dp), hoverColor = Color(0xFFF0F4F8))
+            .appClickable(
+                onClick = onClick,
+                enabled = recent.available,
+                shape = RoundedCornerShape(0.dp),
+                hoverColor = Color(0xFFF0F4F8),
+            )
             .padding(horizontal = 24.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier.size(34.dp).clip(RoundedCornerShape(4.dp)).background(Color.White)
+            modifier = Modifier.size(34.dp).clip(RoundedCornerShape(4.dp))
+                .background(if (recent.available) Color.White else Color(0xFFF0F1F3))
                 .border(1.dp, DividerColor, RoundedCornerShape(4.dp)),
             contentAlignment = Alignment.Center,
         ) {
@@ -2136,7 +2598,7 @@ private fun BackstageRecentRow(
                 Text(
                     text = recent.name,
                     fontSize = 12.5.sp,
-                    color = Ink,
+                    color = if (recent.available) Ink else InkFaint,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
@@ -2153,15 +2615,27 @@ private fun BackstageRecentRow(
             }
             Spacer(Modifier.height(3.dp))
             Text(
-                text = recent.path.ifBlank { "本地文件 · 未记录完整路径" },
+                text = if (recent.available) recent.path.ifBlank { "本地文件 · 未记录完整路径" } else "文件不存在或已被移动",
                 fontSize = 10.5.sp,
-                color = InkSoft,
+                color = if (recent.available) InkSoft else WarningTone,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(Modifier.width(12.dp))
-        Text("今天", fontSize = 10.5.sp, color = InkSoft)
+        if (recent.available) {
+            Text("今天", fontSize = 10.5.sp, color = InkSoft)
+        } else {
+            Text(
+                "移除",
+                fontSize = 11.sp,
+                color = Seal,
+                modifier = Modifier.appClickable(
+                    onClick = onRemove,
+                    shape = RoundedCornerShape(UiRadii.Control),
+                ).padding(horizontal = 6.dp, vertical = 4.dp),
+            )
+        }
     }
 }
 
@@ -2224,19 +2698,6 @@ private enum class SidePanel(val label: String, val icon: PdfIcon) {
 }
 
 @Composable
-private fun TopQuickAction(label: String, icon: PdfIcon, onClick: () -> Unit) {
-    AppTooltip(label) {
-        Box(
-            modifier = Modifier.size(28.dp)
-                .appClickable(onClick = onClick, shape = RoundedCornerShape(4.dp), hoverColor = Hover),
-            contentAlignment = Alignment.Center,
-        ) {
-            PdfIcon(icon, tint = InkSoft, size = 16.dp, description = label)
-        }
-    }
-}
-
-@Composable
 private fun RibbonBar(
     controller: ReaderController,
     ribbonTab: RibbonTab,
@@ -2257,6 +2718,8 @@ private fun RibbonBar(
     onPresentation: () -> Unit = {},
     onUndo: () -> Unit = {},
     onRedo: () -> Unit = {},
+    canUndo: Boolean = false,
+    canRedo: Boolean = false,
 ) {
     val pageIndex = controller.pageIndex
     val pageCount = controller.pageCount
@@ -2286,9 +2749,6 @@ private fun RibbonBar(
                 Spacer(Modifier.width(4.dp))
                 Text("文件", fontSize = 12.5.sp, color = Ink, fontWeight = FontWeight.Medium)
             }
-            TopQuickAction("打开 PDF", PdfIcon.Open, onOpenDocument)
-            TopQuickAction("另存为", PdfIcon.Save, { controller.saveAs() })
-            TopQuickAction("打印", PdfIcon.Print, { onOpenTool(ToolDialog.Print) })
             Spacer(Modifier.width(2.dp))
             Box(Modifier.width(1.dp).height(18.dp).background(DividerColor))
             Spacer(Modifier.width(6.dp))
@@ -2337,7 +2797,7 @@ private fun RibbonBar(
                     if (canScrollLeft) {
                         Box(
                             modifier = Modifier.width(24.dp).height(52.dp).padding(start = 2.dp)
-                                .shadow(1.dp, RoundedCornerShape(4.dp)).background(RibbonSurface)
+                                .border(1.dp, DividerColor, RoundedCornerShape(UiRadii.Control)).background(RibbonSurface)
                                 .appClickable(
                                     onClick = { scrollScope.launch { scroll.animateScrollTo((scroll.value - 360).coerceAtLeast(0)) } },
                                     shape = RoundedCornerShape(4.dp),
@@ -2371,8 +2831,8 @@ private fun RibbonBar(
                             }
                             RibbonSeparator()
                             RibbonGroup("阅读与撤销") {
-                                RibbonCommand("撤销", PdfIcon.ChevronLeft, { onUndo() }, shortcut = "Ctrl+Z")
-                                RibbonCommand("重做", PdfIcon.ChevronRight, { onRedo() }, shortcut = "Ctrl+Y")
+                                RibbonCommand("撤销", PdfIcon.Undo, { onUndo() }, enabled = canUndo, shortcut = "Ctrl+Z")
+                                RibbonCommand("重做", PdfIcon.Redo, { onRedo() }, enabled = canRedo, shortcut = "Ctrl+Y")
                                 RibbonCommand("演示", PdfIcon.Fit, { onPresentation() })
                                 RibbonCommand("自动滚动", PdfIcon.ArrowDown, { onAutoScrollChange(!autoScroll) }, active = autoScroll)
                             }
@@ -2393,10 +2853,7 @@ private fun RibbonBar(
                                 }
                             }
                             RibbonSeparator()
-                            RibbonGroup("文档") {
-                                RibbonCommand("打开 PDF", PdfIcon.Open, { onOpenDocument() }, shortcut = "Ctrl+O")
-                                RibbonCommand("另存为", PdfIcon.Save, { controller.saveAs() }, shortcut = "Ctrl+S")
-                                RibbonCommand("打印", PdfIcon.Print, { onOpenTool(ToolDialog.Print) }, shortcut = "Ctrl+P")
+                            RibbonGroup("设置") {
                                 RibbonCommand("设置", PdfIcon.Wrench, { onOpenTool(ToolDialog.Settings) })
                             }
                         }
@@ -2404,13 +2861,13 @@ private fun RibbonBar(
                             RibbonGroup("插入内容") {
                                 RibbonCommand("插入文字", PdfIcon.Text, { onOpenTool(ToolDialog.InsertText) })
                                 RibbonCommand("插入图片", PdfIcon.Image, { onOpenTool(ToolDialog.InsertImage) })
-                                RibbonCommand("插入形状", PdfIcon.Pages, { onOpenTool(ToolDialog.InsertShape) })
+                                RibbonCommand("插入形状", PdfIcon.Shape, { onOpenTool(ToolDialog.InsertShape) })
                                 RibbonCommand("插入链接", PdfIcon.Link, { onOpenTool(ToolDialog.InsertLink) })
                             }
                             RibbonSeparator()
                             RibbonGroup("页面") {
-                                RibbonCommand("插入页面", PdfIcon.Pages, { onOpenTool(ToolDialog.InsertPages) })
-                                RibbonCommand("替换页面", PdfIcon.Pages, { onOpenTool(ToolDialog.ReplacePage) })
+                                RibbonCommand("插入页面", PdfIcon.InsertPage, { onOpenTool(ToolDialog.InsertPages) })
+                                RibbonCommand("替换页面", PdfIcon.ReplacePage, { onOpenTool(ToolDialog.ReplacePage) })
                                 RibbonCommand("页码", PdfIcon.HeaderFooter, { onOpenTool(ToolDialog.PageNumber) })
                                 RibbonCommand("页眉页脚", PdfIcon.HeaderFooter, { onOpenTool(ToolDialog.HeaderFooter) })
                             }
@@ -2449,7 +2906,7 @@ private fun RibbonBar(
                                 RibbonCommand("编辑文字", PdfIcon.Text, { onOpenTool(ToolDialog.EditText) })
                                 RibbonCommand("管理插入", PdfIcon.Delete, { onOpenTool(ToolDialog.AddedObjects) })
                                 RibbonCommand("对象画布", PdfIcon.Hand, { onOpenTool(ToolDialog.ObjectEditor) })
-                                RibbonCommand("裁剪页面", PdfIcon.Pages, { onOpenTool(ToolDialog.Crop) }, enabled = !busy)
+                                RibbonCommand("裁剪页面", PdfIcon.Crop, { onOpenTool(ToolDialog.Crop) }, enabled = !busy)
                                 RibbonCommand("高级工具", PdfIcon.Wrench, { onOpenTool(ToolDialog.AdvancedCenter) })
                             }
                             RibbonSeparator()
@@ -2457,7 +2914,7 @@ private fun RibbonBar(
                                 RibbonCommand("页眉页脚", PdfIcon.HeaderFooter, { onOpenTool(ToolDialog.HeaderFooter) })
                                 RibbonCommand("背景", PdfIcon.Image, { onOpenTool(ToolDialog.Background) })
                                 RibbonCommand("水印", PdfIcon.Watermark, { onOpenTool(ToolDialog.Watermark) })
-                                RibbonCommand("形状", PdfIcon.Pages, { onOpenTool(ToolDialog.InsertShape) })
+                                RibbonCommand("形状", PdfIcon.Shape, { onOpenTool(ToolDialog.InsertShape) })
                                 RibbonCommand("链接", PdfIcon.Link, { onOpenTool(ToolDialog.InsertLink) })
                             }
                             RibbonSeparator()
@@ -2468,15 +2925,15 @@ private fun RibbonBar(
                         }
                         RibbonTab.Pages -> {
                             RibbonGroup("整理文档") {
-                                RibbonCommand("合并 PDF", PdfIcon.ImagesToPdf, { onOpenTool(ToolDialog.Merge) }, enabled = !busy)
-                                RibbonCommand("提取页面", PdfIcon.Pages, { onOpenTool(ToolDialog.PageRange) }, enabled = !busy)
-                                RibbonCommand("拆分页面", PdfIcon.Extract, { onOpenTool(ToolDialog.SplitPages) }, enabled = !busy)
-                                RibbonCommand("插入页面", PdfIcon.Pages, { onOpenTool(ToolDialog.InsertPages) })
-                                RibbonCommand("替换页面", PdfIcon.Pages, { onOpenTool(ToolDialog.ReplacePage) })
+                                RibbonCommand("合并 PDF", PdfIcon.Merge, { onOpenTool(ToolDialog.Merge) }, enabled = !busy)
+                                RibbonCommand("提取页面", PdfIcon.Extract, { onOpenTool(ToolDialog.PageRange) }, enabled = !busy)
+                                RibbonCommand("拆分页面", PdfIcon.SplitPages, { onOpenTool(ToolDialog.SplitPages) }, enabled = !busy)
+                                RibbonCommand("插入页面", PdfIcon.InsertPage, { onOpenTool(ToolDialog.InsertPages) })
+                                RibbonCommand("替换页面", PdfIcon.ReplacePage, { onOpenTool(ToolDialog.ReplacePage) })
                                 RibbonCommand("删除本页", PdfIcon.Delete, {
                                     confirmDeletePage = true
                                 }, enabled = !busy && pageCount > 1, danger = true)
-                                RibbonCommand("裁剪页面", PdfIcon.Pages, { onOpenTool(ToolDialog.Crop) }, enabled = !busy)
+                                RibbonCommand("裁剪页面", PdfIcon.Crop, { onOpenTool(ToolDialog.Crop) }, enabled = !busy)
                                 RibbonCommand("页面尺寸", PdfIcon.PageSize, { onOpenTool(ToolDialog.PageSize) })
                                 RibbonCommand("展平表单", PdfIcon.Flatten, {
                                     controller.runPageOperation("展平表单") { controller.document.flattened() }
@@ -2573,15 +3030,15 @@ private fun RibbonBar(
                         RibbonTab.Convert -> {
                             RibbonGroup("PDF 转图片") {
                                 RibbonCommand("导出图片", PdfIcon.Image, { onOpenTool(ToolDialog.ExportImage) })
-                                RibbonCommand("提取图片", PdfIcon.Image, { onOpenTool(ToolDialog.ExtractImages) })
-                                RibbonCommand("导出长图", PdfIcon.Image, { onOpenTool(ToolDialog.ExportLongImage) })
+                                RibbonCommand("提取图片", PdfIcon.ExtractImage, { onOpenTool(ToolDialog.ExtractImages) })
+                                RibbonCommand("导出长图", PdfIcon.LongImage, { onOpenTool(ToolDialog.ExportLongImage) })
                             }
                             RibbonSeparator()
                             RibbonGroup("提取与识别") {
-                                RibbonCommand("导出文本", PdfIcon.Text, { onOpenTool(ToolDialog.ExportText) })
-                                RibbonCommand("转Word", PdfIcon.Text, { onOpenTool(ToolDialog.PdfToWord) })
-                                RibbonCommand("转Excel", PdfIcon.Pages, { onOpenTool(ToolDialog.PdfToExcel) })
-                                RibbonCommand("转PPT", PdfIcon.Pages, { onOpenTool(ToolDialog.PdfToPpt) })
+                                RibbonCommand("导出文本", PdfIcon.ExtractText, { onOpenTool(ToolDialog.ExportText) })
+                                RibbonCommand("转Word", PdfIcon.Word, { onOpenTool(ToolDialog.PdfToWord) })
+                                RibbonCommand("转Excel", PdfIcon.Excel, { onOpenTool(ToolDialog.PdfToExcel) })
+                                RibbonCommand("转PPT", PdfIcon.Ppt, { onOpenTool(ToolDialog.PdfToPpt) })
                                 RibbonCommand("OCR 识别", PdfIcon.Ocr, { onOpenTool(ToolDialog.Ocr) })
                             }
                             RibbonSeparator()
@@ -2609,7 +3066,7 @@ private fun RibbonBar(
                     if (canScrollRight) {
                         Box(
                             modifier = Modifier.width(24.dp).height(52.dp).padding(end = 2.dp)
-                                .shadow(1.dp, RoundedCornerShape(4.dp)).background(RibbonSurface)
+                                .border(1.dp, DividerColor, RoundedCornerShape(UiRadii.Control)).background(RibbonSurface)
                                 .appClickable(
                                     onClick = { scrollScope.launch { scroll.animateScrollTo((scroll.value + 360).coerceAtMost(scroll.maxValue)) } },
                                     shape = RoundedCornerShape(4.dp),
@@ -2721,18 +3178,37 @@ private fun LeftNavigation(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     PdfIcon(PdfIcon.FitWidth, tint = InkSoft, size = 15.dp, description = "缩小缩略图")
-                    Slider(
+                    ThumbScaleSlider(
                         value = thumbScale,
                         onValueChange = { thumbScale = it },
                         valueRange = 0.72f..1.28f,
-                        modifier = Modifier.weight(1f).height(24.dp),
-                        colors = SliderDefaults.colors(
-                            thumbColor = Accent,
-                            activeTrackColor = Accent,
-                            inactiveTrackColor = DividerColor,
-                        ),
+                        modifier = Modifier.weight(1f),
                     )
                     PdfIcon(PdfIcon.ActualSize, tint = InkSoft, size = 15.dp, description = "放大缩略图")
+                }
+            }
+            if (sideTab == SidePanel.Pages && controller.selectedPages.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(30.dp).background(AccentSoft)
+                        .padding(start = 12.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "已选 ${controller.selectedPages.size} 页",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Accent,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "清空",
+                        fontSize = 11.sp,
+                        color = Accent,
+                        modifier = Modifier.appClickable(
+                            onClick = { controller.clearPageSelection() },
+                            shape = RoundedCornerShape(UiRadii.Control),
+                        ).padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
                 }
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(DividerSoft))
@@ -2745,6 +3221,54 @@ private fun LeftNavigation(
                     SidePanel.Text -> TextPanel(controller)
                 }
             }
+        }
+    }
+}
+
+/** 紧凑的缩略图缩放滑块：细轨道 + 圆形滑块，与应用其它控件保持一致的红色强调与尺度。 */
+@Composable
+private fun ThumbScaleSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    modifier: Modifier = Modifier,
+) {
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    BoxWithConstraints(
+        modifier = modifier.height(24.dp)
+            .pointerInput(valueRange) {
+                detectTapGestures { offset ->
+                    val f = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    onValueChange(valueRange.start + f * span)
+                }
+            }
+            .pointerInput(valueRange) {
+                detectDragGestures { change, _ ->
+                    change.consume()
+                    val f = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    onValueChange(valueRange.start + f * span)
+                }
+            },
+    ) {
+        val usable = (maxWidth - 12.dp).coerceAtLeast(1.dp)
+        Box(Modifier.fillMaxSize()) {
+            Box(
+                Modifier.align(Alignment.CenterStart).padding(horizontal = 6.dp)
+                    .fillMaxWidth().height(4.dp)
+                    .background(DividerColor, RoundedCornerShape(2.dp)),
+            )
+            Box(
+                Modifier.align(Alignment.CenterStart).padding(start = 6.dp)
+                    .width(usable * fraction).height(4.dp)
+                    .background(Accent, RoundedCornerShape(2.dp)),
+            )
+            Box(
+                Modifier.align(Alignment.CenterStart).offset(x = usable * fraction)
+                    .size(12.dp)
+                    .background(Color.White, RoundedCornerShape(6.dp))
+                    .border(3.dp, Accent, RoundedCornerShape(6.dp)),
+            )
         }
     }
 }
@@ -2833,15 +3357,23 @@ private fun ThumbnailList(controller: ReaderController, thumbScale: Float = 1f) 
                             )
                         }
                         Box(
-                            modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).size(18.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(if (checked) Accent else Color.White.copy(alpha = 0.92f))
-                                .border(1.dp, if (checked) Accent else DividerColor, RoundedCornerShape(4.dp))
-                                .clickable { controller.togglePageSelection(index) },
+                            modifier = Modifier.align(Alignment.TopEnd).size(30.dp)
+                                .appClickable(
+                                    onClick = { controller.togglePageSelection(index) },
+                                    shape = RoundedCornerShape(5.dp),
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (checked) {
-                                PdfIcon(PdfIcon.Check, tint = Color.White, size = 11.dp, description = "已选中第 ${index + 1} 页")
+                            Box(
+                                modifier = Modifier.size(20.dp)
+                                    .clip(RoundedCornerShape(UiRadii.Control))
+                                    .background(if (checked) Accent else Color.White.copy(alpha = 0.94f))
+                                    .border(1.dp, if (checked) Accent else DividerColor, RoundedCornerShape(UiRadii.Control)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (checked) {
+                                    PdfIcon(PdfIcon.Check, tint = Color.White, size = 12.dp, description = "已选中第 ${index + 1} 页")
+                                }
                             }
                         }
                     }
@@ -3203,7 +3735,7 @@ private fun PageCanvas(
     }
     val readerSettings = PagesPdfSettings.current
     val canvasBackground = canvasBackgroundFromSettings(readerSettings.backgroundColor)
-    val scrollBoost = if (readerSettings.scrollLinesMode) ((readerSettings.scrollLines.toIntOrNull() ?: 3).coerceIn(1, 20) / 3f) else 1f
+    val scrollBoost = if (readerSettings.scrollLinesMode) scrollBoostFor(readerSettings.scrollLines) else 1f
     LaunchedEffect(readerSettings.pageLayout) {
         if (readerSettings.pageLayout == "单页") {
             controller.updatePageColumns(1)
@@ -3424,6 +3956,7 @@ private fun PageItem(
     fadeIn: Boolean = true,
 ) {
     var attempt by remember(pageIndex) { mutableStateOf(0) }
+    val (widthPt, heightPt) = controller.pageSize(pageIndex)
     val targetScale = controller.renderScale
     // 连续 Ctrl+滚轮缩放时防抖，保留旧位图直到新位图渲染完成，避免每档闪烁。
     var settledScale by remember(pageIndex) { mutableStateOf(targetScale) }
@@ -3433,20 +3966,21 @@ private fun PageItem(
             settledScale = targetScale
         }
     }
+    val safeScale = clampRenderScale(widthPt, heightPt, settledScale)
+    val renderReduced = safeScale < settledScale - 0.001f
     var rendered by remember(pageIndex) { mutableStateOf<PageRenderState>(PageRenderState.Loading) }
-    LaunchedEffect(controller.document, pageIndex, settledScale, attempt) {
+    LaunchedEffect(controller.document, pageIndex, settledScale, attempt, widthPt, heightPt) {
         if (rendered !is PageRenderState.Ready) rendered = PageRenderState.Loading
         rendered = withContext(Dispatchers.Default) {
             runCatching {
-                val bitmap = decodeImageBitmap(controller.document.render(pageIndex, settledScale))
+                val bitmap = decodeImageBitmap(controller.document.render(pageIndex, safeScale))
                 if (bitmap != null) PageRenderState.Ready(bitmap) else PageRenderState.Error("无法解码渲染结果")
             }.getOrElse { failure ->
                 if (failure is CancellationException) throw failure
-                PageRenderState.Error(failure.message ?: failure.toString())
+                PageRenderState.Error(userFriendlyFailure("渲染第 ${pageIndex + 1} 页", failure))
             }
         }
     }
-    val (widthPt, heightPt) = controller.pageSize(pageIndex)
     val pageWidth = (widthPt * PT_TO_DP * controller.zoom).dp
     val pageHeight = (heightPt * PT_TO_DP * controller.zoom).dp
     var revealed by remember(pageIndex, rendered) { mutableStateOf(false) }
@@ -3502,6 +4036,15 @@ private fun PageItem(
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
             )
+            if (renderReduced) {
+                Box(
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                        .background(Color(0xCC2B2E33), RoundedCornerShape(UiRadii.Control))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                ) {
+                    Text("已为性能降低清晰度", fontSize = 9.5.sp, color = Color.White)
+                }
+            }
         }
     }
 }
@@ -3808,13 +4351,26 @@ private fun annotationLabel(subtype: String): String = when (subtype) {
 @Composable
 private fun TextPanel(controller: ReaderController) {
     val clipboard = LocalClipboardManager.current
-    val scroll = rememberScrollState()
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
         when {
-            controller.textLoading -> Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(modifier = Modifier.size(15.dp), color = Accent, strokeWidth = 2.dp)
-                Spacer(Modifier.width(8.dp))
-                Text("正在提取文本…", fontSize = 12.sp, color = InkSoft)
+            controller.textLoading -> Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(15.dp), color = Accent, strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = controller.textProgress ?: "正在提取文本…",
+                        fontSize = 12.sp,
+                        color = InkSoft,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (controller.textProgress != null) {
+                        AppButton("取消", onClick = { controller.cancelText() }, height = 26.dp)
+                    }
+                }
+                if (controller.textProgress != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("扫描件需逐页离线识别，可随时取消后重试。", fontSize = 11.sp, color = InkSoft)
+                }
             }
             controller.textError != null -> Column {
                 Text("提取失败", fontSize = 12.5.sp, color = Seal, fontWeight = FontWeight.SemiBold)
@@ -3822,6 +4378,13 @@ private fun TextPanel(controller: ReaderController) {
                 Text(controller.textError.orEmpty(), fontSize = 12.sp, color = InkSoft, lineHeight = 18.sp)
                 Spacer(Modifier.height(10.dp))
                 AppButton("重试", onClick = { controller.retryText() }, height = 28.dp)
+            }
+            controller.textCancelled && controller.text == null -> Column {
+                Text("已取消识别", fontSize = 12.5.sp, color = Ink, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Text("扫描件 OCR 已停止，重新识别会从头开始。", fontSize = 11.5.sp, color = InkSoft, lineHeight = 17.sp)
+                Spacer(Modifier.height(10.dp))
+                AppButton("重新识别", onClick = { controller.retryText() }, height = 28.dp)
             }
             controller.text != null -> {
                 val content = controller.text.orEmpty()
@@ -3840,13 +4403,38 @@ private fun TextPanel(controller: ReaderController) {
                     )
                 }
                 Spacer(Modifier.height(6.dp))
-                Box(Modifier.weight(1f).border(1.dp, DividerColor, RoundedCornerShape(4.dp))) {
-                    Box(Modifier.fillMaxSize().verticalScroll(scroll).padding(8.dp)) {
-                        SelectionContainer {
-                            Text(content, fontSize = 12.5.sp, lineHeight = 20.sp, color = Ink)
+                if (content.isBlank()) {
+                    Text(
+                        "这份文档没有检测到可提取的文字，可尝试在「转换 → OCR 识别」整篇识别。",
+                        fontSize = 12.sp,
+                        color = InkSoft,
+                        lineHeight = 18.sp,
+                    )
+                } else {
+                    val chunks = remember(content) { splitTextForDisplay(content, 2500) }
+                    val listState = rememberLazyListState()
+                    Box(Modifier.weight(1f).border(1.dp, DividerColor, RoundedCornerShape(UiRadii.Control))) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp),
+                        ) {
+                            itemsIndexed(chunks) { index, chunk ->
+                                SelectionContainer {
+                                    Text(
+                                        text = chunk,
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 20.sp,
+                                        color = Ink,
+                                        modifier = Modifier.padding(bottom = if (index == chunks.lastIndex) 0.dp else 6.dp),
+                                    )
+                                }
+                            }
                         }
+                        PlatformLazyVerticalScrollbar(
+                            listState,
+                            Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                        )
                     }
-                    PlatformVerticalScrollbar(scroll, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
                 }
             }
             else -> Text("正在准备文本提取…", fontSize = 12.sp, color = InkSoft)
@@ -3856,15 +4444,77 @@ private fun TextPanel(controller: ReaderController) {
 
 @Composable
 private fun SearchPanel(controller: ReaderController) {
+    val focusRequester = remember { FocusRequester() }
+    var fieldValue by remember { mutableStateOf(TextFieldValue(controller.query)) }
+    LaunchedEffect(controller.query) {
+        if (controller.query != fieldValue.text) {
+            fieldValue = TextFieldValue(controller.query, TextRange(controller.query.length))
+        }
+    }
+    LaunchedEffect(controller.searchFocusRequest) {
+        if (controller.searchFocusRequest > 0) {
+            delay(30)
+            runCatching { focusRequester.requestFocus() }
+            val text = fieldValue.text
+            fieldValue = fieldValue.copy(selection = if (text.isEmpty()) TextRange(0) else TextRange(0, text.length))
+        }
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            FormField(
-                label = "",
-                value = controller.query,
-                onValueChange = { controller.query = it },
-                placeholder = "搜索全文",
-                modifier = Modifier.weight(1f),
-            )
+            Row(
+                modifier = Modifier.weight(1f).height(32.dp)
+                    .background(Color.White, RoundedCornerShape(UiRadii.Control))
+                    .border(1.dp, FieldBorder, RoundedCornerShape(UiRadii.Control))
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PdfIcon(PdfIcon.Search, tint = InkSoft, size = 14.dp, description = null)
+                Spacer(Modifier.width(6.dp))
+                BasicTextField(
+                    value = fieldValue,
+                    onValueChange = { value ->
+                        fieldValue = value
+                        controller.updateQuery(value.text)
+                    },
+                    modifier = Modifier.weight(1f).focusRequester(focusRequester).onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown &&
+                            (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
+                            fieldValue.composition == null
+                        ) {
+                            controller.submitSearch()
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                    singleLine = true,
+                    textStyle = TextStyle(fontSize = 12.5.sp, color = Ink),
+                    cursorBrush = SolidColor(Accent),
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (fieldValue.text.isEmpty()) {
+                                Text("搜索全文，按 Enter", fontSize = 12.sp, color = InkFaint)
+                            }
+                            inner()
+                        }
+                    },
+                )
+                if (fieldValue.text.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier.size(24.dp).appClickable(
+                            onClick = {
+                                fieldValue = TextFieldValue("")
+                                controller.clearSearch()
+                                runCatching { focusRequester.requestFocus() }
+                            },
+                            shape = RoundedCornerShape(UiRadii.Control),
+                        ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PdfIcon(PdfIcon.Close, tint = InkSoft, size = 11.dp, description = "清空搜索")
+                    }
+                }
+            }
             Spacer(Modifier.width(6.dp))
             AppButton(
                 text = "搜索",
@@ -3876,15 +4526,41 @@ private fun SearchPanel(controller: ReaderController) {
         }
         Spacer(Modifier.height(10.dp))
         when {
-            controller.searching -> Row(verticalAlignment = Alignment.CenterVertically) {
+            controller.searching -> Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 CircularProgressIndicator(modifier = Modifier.size(15.dp), color = Accent, strokeWidth = 2.dp)
                 Spacer(Modifier.width(8.dp))
-                Text("正在搜索…", fontSize = 12.sp, color = InkSoft)
+                Text(
+                    text = controller.searchProgress ?: "正在搜索…",
+                    fontSize = 12.sp,
+                    color = InkSoft,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "取消",
+                    fontSize = 11.5.sp,
+                    color = Accent,
+                    modifier = Modifier.appClickable(
+                        onClick = { controller.cancelSearch() },
+                        shape = RoundedCornerShape(UiRadii.Control),
+                    ).padding(horizontal = 6.dp, vertical = 3.dp),
+                )
             }
             controller.searchError != null -> Column {
                 Text("搜索失败", fontSize = 12.5.sp, color = Seal, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
-                Text(controller.searchError.orEmpty(), fontSize = 12.sp, color = InkSoft)
+                Text(controller.searchError.orEmpty(), fontSize = 12.sp, color = InkSoft, lineHeight = 18.sp)
+                Spacer(Modifier.height(8.dp))
+                AppButton("重试", onClick = { controller.submitSearch() }, height = 28.dp)
+            }
+            controller.searchCancelled && controller.hits.isEmpty() && controller.hasSearched -> Column {
+                Text("已取消搜索", fontSize = 12.5.sp, color = Ink, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Text("扫描件搜索已停止，重新搜索会从头开始。", fontSize = 11.5.sp, color = InkSoft, lineHeight = 17.sp)
+                Spacer(Modifier.height(8.dp))
+                AppButton("重新搜索", onClick = { controller.submitSearch() }, height = 28.dp)
             }
             controller.hasSearched && controller.hits.isEmpty() -> Text(
                 text = "没有找到“${controller.query.trim()}”",
@@ -3894,7 +4570,7 @@ private fun SearchPanel(controller: ReaderController) {
             controller.hits.isNotEmpty() -> {
                 val listState = rememberLazyListState()
                 Text(
-                    text = "共 ${controller.hits.size} 页命中",
+                    text = "共 ${controller.hits.size} 页命中 · 点击跳转到对应页面",
                     fontSize = 10.5.sp,
                     color = InkSoft,
                     modifier = Modifier.padding(bottom = 6.dp),
@@ -3905,15 +4581,15 @@ private fun SearchPanel(controller: ReaderController) {
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        items(controller.hits, key = { it.page }) { hit ->
-                            SearchHitRow(hit = hit, onClick = { controller.goTo(hit.page - 1) })
+                        itemsIndexed(controller.hits, key = { index, hit -> "${hit.page}-$index" }) { _, hit ->
+                            SearchHitRow(hit = hit, keyword = controller.query.trim(), onClick = { controller.goTo(hit.page - 1) })
                         }
                     }
                     PlatformLazyVerticalScrollbar(listState, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
                 }
             }
             else -> Text(
-                text = "输入关键词搜索整篇文档，点击结果可跳转到对应页面。",
+                text = "输入关键词搜索整篇文档，按 Enter 或点击「搜索」；扫描件会自动逐页离线识别。",
                 fontSize = 12.sp,
                 color = InkSoft,
                 lineHeight = 18.sp,
@@ -3923,22 +4599,44 @@ private fun SearchPanel(controller: ReaderController) {
 }
 
 @Composable
-private fun SearchHitRow(hit: SearchHit, onClick: () -> Unit) {
+private fun SearchHitRow(hit: SearchHit, keyword: String, onClick: () -> Unit) {
+    val highlight = remember(hit.snippet, keyword) {
+        buildAnnotatedString {
+            val snippet = hit.snippet
+            if (keyword.isBlank()) {
+                append(snippet)
+            } else {
+                var cursor = 0
+                while (cursor < snippet.length) {
+                    val found = snippet.indexOf(keyword, cursor, ignoreCase = true)
+                    if (found < 0) {
+                        append(snippet.substring(cursor))
+                        break
+                    }
+                    if (found > cursor) append(snippet.substring(cursor, found))
+                    withStyle(SpanStyle(color = Seal, background = AccentSoft, fontWeight = FontWeight.Medium)) {
+                        append(snippet.substring(found, found + keyword.length))
+                    }
+                    cursor = found + keyword.length
+                }
+            }
+        }
+    }
     Column(
         modifier = Modifier.fillMaxWidth()
             .appClickable(
                 onClick = onClick,
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(UiRadii.Control),
                 baseColor = Color.White,
                 hoverColor = Hover,
             )
-            .border(1.dp, DividerColor, RoundedCornerShape(4.dp))
+            .border(1.dp, DividerColor, RoundedCornerShape(UiRadii.Control))
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         Text("第 ${hit.page} 页", fontSize = 10.5.sp, color = Accent, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(3.dp))
         Text(
-            text = hit.snippet,
+            text = highlight,
             fontSize = 12.sp,
             color = Ink,
             lineHeight = 17.sp,

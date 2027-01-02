@@ -5,8 +5,19 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 
-/** PagesPDF 品牌色：浅红品牌点缀、白色面板、浅灰工作区、墨色文字、青绿功能强调。 */
+/** PagesPDF 品牌色：红色品牌点缀、白色面板、浅灰工作区、墨色文字。 */
+val AccentHover = Color(0xFFB6352F)
+val AccentFocus = Color(0xFF8F2823)
+
+/** 统一圆角尺度：控件 4dp、卡片 6dp、对话框 8dp、胶囊 13dp。 */
+object UiRadii {
+    val Control = 4.dp
+    val Card = 6.dp
+    val Dialog = 8.dp
+    val Pill = 13.dp
+}
 val Ink = Color(0xFF1F262B)
 val InkSoft = Color(0xFF606A73)
 val InkFaint = Color(0xFF9099A3)

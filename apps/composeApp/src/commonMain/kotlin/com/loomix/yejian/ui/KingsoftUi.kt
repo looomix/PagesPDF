@@ -36,6 +36,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,6 +57,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.geometry.CornerRadius
@@ -93,6 +95,7 @@ enum class PdfIcon {
     Sign, Watermark, HeaderFooter, Redact, Compress, Image, Text, ImagesToPdf, Ocr,
     Sidebar, Search, Outline, Annot, Pages, Close, Check, Warning, About, Wrench, Fit,
     Folder, Mail, Link, Print, FitWidth, ActualSize, Menu, Hand, Select, Plus, FirstPage, LastPage, ChevronDown,
+    Undo, Redo, Word, Excel, Ppt, LongImage, ExtractText, Merge, ExtractImage, Crop, InsertPage, ReplacePage, SplitPages, Shape,
 }
 
 /** 记录当前输入方式：只有键盘导航（Tab/方向键等）时才显示焦点框，鼠标点击不再残留青框。 */
@@ -373,6 +376,80 @@ fun PdfIcon(
             PdfIcon.ChevronDown -> {
                 path(listOf(6f to 9f, 12f to 15f, 18f to 9f))
             }
+            PdfIcon.Undo -> {
+                path(listOf(9f to 7f, 5f to 11f, 9f to 15f))
+                path(listOf(5f to 11f, 13f to 11f, 17f to 13f, 19f to 17f, 19f to 20f))
+            }
+            PdfIcon.Redo -> {
+                path(listOf(15f to 7f, 19f to 11f, 15f to 15f))
+                path(listOf(19f to 11f, 11f to 11f, 7f to 13f, 5f to 17f, 5f to 20f))
+            }
+            PdfIcon.Word -> {
+                box(4f, 3f, 16f, 18f)
+                path(listOf(8f to 9f, 10f to 16f, 12f to 11f, 14f to 16f, 16f to 9f))
+            }
+            PdfIcon.Excel -> {
+                box(4f, 3f, 16f, 18f)
+                line(8f, 9f, 16f, 16f)
+                line(16f, 9f, 8f, 16f)
+            }
+            PdfIcon.Ppt -> {
+                box(4f, 3f, 16f, 18f)
+                line(8f, 16f, 8f, 13f)
+                line(12f, 16f, 12f, 10f)
+                line(16f, 16f, 16f, 12f)
+            }
+            PdfIcon.LongImage -> {
+                box(7f, 3f, 10f, 18f)
+                line(12f, 7f, 12f, 16f)
+                path(listOf(9f to 13f, 12f to 16f, 15f to 13f))
+            }
+            PdfIcon.ExtractText -> {
+                box(4f, 3f, 11f, 18f)
+                line(7f, 8f, 12f, 8f)
+                line(7f, 12f, 12f, 12f)
+                line(14f, 12f, 21f, 12f)
+                path(listOf(18f to 9f, 21f to 12f, 18f to 15f))
+            }
+            PdfIcon.Merge -> {
+                box(3f, 6f, 9f, 13f)
+                box(12f, 5f, 9f, 13f)
+                line(7f, 12f, 17f, 12f)
+                path(listOf(14f to 9f, 17f to 12f, 14f to 15f))
+            }
+            PdfIcon.ExtractImage -> {
+                box(3f, 4f, 13f, 12f)
+                circle(7f, 8f, 1.5f)
+                path(listOf(3f to 14f, 7f to 11f, 10f to 13f, 13f to 10f, 16f to 12f))
+                line(19f, 8f, 19f, 17f)
+                path(listOf(16f to 14f, 19f to 17f, 22f to 14f))
+            }
+            PdfIcon.Crop -> {
+                path(listOf(6f to 3f, 6f to 18f, 21f to 18f))
+                path(listOf(3f to 6f, 18f to 6f, 18f to 21f))
+            }
+            PdfIcon.InsertPage -> {
+                box(5f, 3f, 14f, 18f)
+                line(12f, 8f, 12f, 16f)
+                line(8f, 12f, 16f, 12f)
+            }
+            PdfIcon.ReplacePage -> {
+                box(3f, 4f, 9f, 12f)
+                box(12f, 8f, 9f, 12f)
+                line(8f, 18f, 16f, 18f)
+                path(listOf(13f to 15f, 16f to 18f, 13f to 21f))
+            }
+            PdfIcon.SplitPages -> {
+                box(3f, 4f, 7f, 16f)
+                box(14f, 4f, 7f, 16f)
+                line(12f, 4f, 12f, 8f)
+                line(12f, 10f, 12f, 14f)
+                line(12f, 16f, 12f, 20f)
+            }
+            PdfIcon.Shape -> {
+                box(3f, 4f, 10f, 10f)
+                circle(16f, 16f, 5f)
+            }
         }
     }
 }
@@ -401,15 +478,23 @@ fun BrandLogo(size: Dp = 28.dp, modifier: Modifier = Modifier) {
                 ),
             )
             .border(1.dp, BrandLine, shape),
-        contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = "PagesPDF",
-            color = BrandDeep,
-            fontWeight = FontWeight.Black,
-            fontSize = (size.value * 0.15f).sp,
-            maxLines = 1,
-        )
+        // 资源缺失时使用与真实图标同色系的几何占位，不再回退成带文字的旧方块。
+        Canvas(Modifier.size(size * 0.58f)) {
+            val w = this.size.width
+            val h = this.size.height
+            val strokeWidth = w * 0.11f
+            drawRoundRect(
+                color = Color.White,
+                topLeft = Offset(w * 0.22f, h * 0.10f),
+                size = Size(w * 0.58f, h * 0.80f),
+                cornerRadius = CornerRadius(w * 0.10f),
+                style = Stroke(width = strokeWidth),
+            )
+            drawLine(Color.White, Offset(w * 0.36f, h * 0.36f), Offset(w * 0.66f, h * 0.36f), strokeWidth, StrokeCap.Round)
+            drawLine(Color.White, Offset(w * 0.36f, h * 0.56f), Offset(w * 0.62f, h * 0.56f), strokeWidth, StrokeCap.Round)
+            drawLine(Color.White, Offset(w * 0.36f, h * 0.74f), Offset(w * 0.54f, h * 0.74f), strokeWidth, StrokeCap.Round)
+        }
     }
 }
 
@@ -499,7 +584,7 @@ fun AppButton(
             else -> Pressed
         }
         hovered -> when (style) {
-            AppButtonStyle.Primary -> Color(0xFF1C817B)
+            AppButtonStyle.Primary -> AccentHover
             AppButtonStyle.Danger -> Color(0xFFD44A40)
             AppButtonStyle.Ghost -> Hover
             else -> Hover
@@ -517,7 +602,7 @@ fun AppButton(
     }
     val keyboardFocus = focused && InputModality.keyboardMode
     val borderModifier = when {
-        keyboardFocus -> Modifier.border(1.5.dp, if (style == AppButtonStyle.Primary) Color(0xFF0E5854) else Accent, shape)
+        keyboardFocus -> Modifier.border(1.5.dp, if (style == AppButtonStyle.Primary) AccentFocus else Accent, shape)
         style == AppButtonStyle.Secondary && effectiveEnabled -> Modifier.border(1.dp, FieldBorder, shape)
         else -> Modifier
     }
@@ -548,6 +633,14 @@ fun AppButton(
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (dialogBusy && style == AppButtonStyle.Primary) {
+            CircularProgressIndicator(
+                color = Color.White.copy(alpha = 0.92f),
+                strokeWidth = 1.6.dp,
+                modifier = Modifier.size(12.dp),
+            )
+            Spacer(Modifier.width(5.dp))
+        }
         if (leadingIcon != null) {
             PdfIcon(leadingIcon, tint = foreground, size = 15.dp, description = null)
             Spacer(Modifier.width(5.dp))
@@ -576,8 +669,7 @@ fun RibbonCommand(
 ) {
     val tint = when {
         !enabled -> InkFaint.copy(alpha = 0.55f)
-        danger -> Seal
-        active -> Accent
+        active -> if (danger) Seal else Accent
         else -> Ink
     }
     val tooltip = if (shortcut != null) "$label（$shortcut）" else label
@@ -589,9 +681,11 @@ fun RibbonCommand(
             .appClickable(
                 onClick = onClick,
                 enabled = enabled,
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(UiRadii.Control),
                 selected = active,
                 selectedColor = if (danger) DangerSoft else AccentSoft,
+                hoverColor = if (danger) DangerSoft.copy(alpha = 0.72f) else Hover,
+                pressedColor = if (danger) Color(0xFFF6D9D5) else Pressed,
             )
             .padding(horizontal = 2.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -914,23 +1008,25 @@ fun DialogShell(
                         .heightIn(max = dialogMaxHeight)
                         .focusRequester(rootFocus)
                         .focusable()
+                        .onKeyEvent { event ->
+                            // 冒泡阶段处理 Enter：焦点在取消按钮、复选框等子控件上时先由子控件处理，避免误触主按钮。
+                            if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                            if (event.key != Key.Enter && event.key != Key.NumPadEnter) return@onKeyEvent false
+                            val action = actionHolder.action
+                            if (action != null && !busy && focusCoordinator.multilineOwner == null) {
+                                action()
+                                true
+                            } else {
+                                false
+                            }
+                        }
                         .onPreviewKeyEvent { event ->
                             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                            when (event.key) {
-                                Key.Escape -> {
-                                    if (!busy) onDismiss() else Unit
-                                    true
-                                }
-                                Key.Enter, Key.NumPadEnter -> {
-                                    val action = actionHolder.action
-                                    if (action != null && !busy && focusCoordinator.multilineOwner == null) {
-                                        action()
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                                else -> false
+                            if (event.key == Key.Escape) {
+                                if (!busy) onDismiss()
+                                true
+                            } else {
+                                false
                             }
                         },
                     shape = RoundedCornerShape(8.dp),

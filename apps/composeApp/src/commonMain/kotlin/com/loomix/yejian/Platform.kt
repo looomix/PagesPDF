@@ -66,6 +66,13 @@ expect fun openFolder(path: String): Boolean
 /** 读取/保存本机偏好设置（桌面端写入 Preferences，Android 端保存在进程内）。 */
 expect fun loadPreference(key: String): String?
 expect fun savePreference(key: String, value: String)
+expect fun removePreference(key: String)
+
+/** 判断本机路径是否是仍然存在的文件（用于最近文档列表标识失效项）。 */
+expect fun isExistingFile(path: String): Boolean
+
+/** 把 PagesPDF 登记为 .pdf 打开方式候选，并打开系统默认应用设置供用户确认。 */
+expect fun requestSetDefaultPdfReader()
 
 /** 鼠标悬停提示：桌面端延迟显示小气泡，Android 端为无操作包装。 */
 @Composable

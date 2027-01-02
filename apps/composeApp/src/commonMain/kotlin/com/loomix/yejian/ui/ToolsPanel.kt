@@ -86,6 +86,7 @@ import com.loomix.yejian.rememberDirectoryPicker
 import com.loomix.yejian.rememberDocumentPicker
 import com.loomix.yejian.rememberExternalOpener
 import com.loomix.yejian.rememberImagePicker
+import com.loomix.yejian.requestSetDefaultPdfReader
 import com.loomix.yejian.savePreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -2224,7 +2225,7 @@ private fun PageRangeDialog(
     }
 }
 
-private fun parsePageRange(text: String, pageCount: Int): Result<List<Int>> {
+internal fun parsePageRange(text: String, pageCount: Int): Result<List<Int>> {
     val cleaned = text.trim().replace('，', ',').replace('、', ',').replace(' ', ',')
     if (cleaned.isEmpty()) return Result.success(emptyList())
     val picked = LinkedHashSet<Int>()
@@ -3474,37 +3475,39 @@ internal data class SettingsDraft(
 
 private const val SETTINGS_SEPARATOR = "\u001F"
 
-private fun SettingsDraft.encodeSettings(): String = listOf(
+internal fun SettingsDraft.encodeSettings(): String = listOf(
     zoomRatio, pageLayout, hidePageGaps.toString(), loadEffect, scrollLinesMode.toString(), scrollLines,
     cursorType, backgroundColor, rememberPosition.toString(), recordCloseSettings.toString(),
     defaultPdfReader.toString(), compatibleThirdParty.toString(), verifySignatureOnOpen.toString(),
     askWhenVerifyAll.toString(), proxyType, proxyHost, proxyPort, proxyUser, proxyPassword,
 ).joinToString(SETTINGS_SEPARATOR)
 
-private fun decodeSettings(raw: String?): SettingsDraft? {
+/** 兼容旧版本设置：至少包含前 14 项即可解析，缺失的代理字段使用默认值。 */
+internal fun decodeSettings(raw: String?): SettingsDraft? {
     val parts = raw?.split(SETTINGS_SEPARATOR) ?: return null
-    if (parts.size != 19) return null
+    if (parts.size < 14) return null
     val defaults = SettingsDraft()
+    fun at(index: Int): String = parts.getOrElse(index) { "" }
     return SettingsDraft(
-        zoomRatio = parts[0],
-        pageLayout = parts[1],
-        hidePageGaps = parts[2].toBooleanStrictOrNull() ?: defaults.hidePageGaps,
-        loadEffect = parts[3],
-        scrollLinesMode = parts[4].toBooleanStrictOrNull() ?: defaults.scrollLinesMode,
-        scrollLines = parts[5],
-        cursorType = parts[6],
-        backgroundColor = parts[7],
-        rememberPosition = parts[8].toBooleanStrictOrNull() ?: defaults.rememberPosition,
-        recordCloseSettings = parts[9].toBooleanStrictOrNull() ?: defaults.recordCloseSettings,
-        defaultPdfReader = parts[10].toBooleanStrictOrNull() ?: defaults.defaultPdfReader,
-        compatibleThirdParty = parts[11].toBooleanStrictOrNull() ?: defaults.compatibleThirdParty,
-        verifySignatureOnOpen = parts[12].toBooleanStrictOrNull() ?: defaults.verifySignatureOnOpen,
-        askWhenVerifyAll = parts[13].toBooleanStrictOrNull() ?: defaults.askWhenVerifyAll,
-        proxyType = parts[14],
-        proxyHost = parts[15],
-        proxyPort = parts[16],
-        proxyUser = parts[17],
-        proxyPassword = parts[18],
+        zoomRatio = at(0).ifBlank { defaults.zoomRatio },
+        pageLayout = at(1).ifBlank { defaults.pageLayout },
+        hidePageGaps = at(2).toBooleanStrictOrNull() ?: defaults.hidePageGaps,
+        loadEffect = at(3).ifBlank { defaults.loadEffect },
+        scrollLinesMode = at(4).toBooleanStrictOrNull() ?: defaults.scrollLinesMode,
+        scrollLines = clampScrollLines(at(5)).toString(),
+        cursorType = at(6).ifBlank { defaults.cursorType },
+        backgroundColor = normalizeBackgroundSetting(at(7).ifBlank { defaults.backgroundColor }),
+        rememberPosition = at(8).toBooleanStrictOrNull() ?: defaults.rememberPosition,
+        recordCloseSettings = at(9).toBooleanStrictOrNull() ?: defaults.recordCloseSettings,
+        defaultPdfReader = at(10).toBooleanStrictOrNull() ?: defaults.defaultPdfReader,
+        compatibleThirdParty = at(11).toBooleanStrictOrNull() ?: defaults.compatibleThirdParty,
+        verifySignatureOnOpen = at(12).toBooleanStrictOrNull() ?: defaults.verifySignatureOnOpen,
+        askWhenVerifyAll = at(13).toBooleanStrictOrNull() ?: defaults.askWhenVerifyAll,
+        proxyType = parts.getOrElse(14) { defaults.proxyType },
+        proxyHost = parts.getOrElse(15) { defaults.proxyHost },
+        proxyPort = parts.getOrElse(16) { defaults.proxyPort },
+        proxyUser = parts.getOrElse(17) { defaults.proxyUser },
+        proxyPassword = parts.getOrElse(18) { defaults.proxyPassword },
     )
 }
 
@@ -3588,21 +3591,41 @@ private fun SettingsDivider() {
 
 @Composable
 private fun SettingsDialog(onDismiss: () -> Unit) {
-    val tabs = listOf("阅读设置", "常规设置", "签名", "代理设置")
+    val tabs = listOf("阅读设置", "常规设置", "签名")
     var tab by remember { mutableStateOf(0) }
     var draft by remember { mutableStateOf(PagesPdfSettings.current) }
-    var proxyTestMessage by remember { mutableStateOf<String?>(null) }
+    var confirmReset by remember { mutableStateOf(false) }
+    val scrollLinesValue = clampScrollLines(draft.scrollLines)
     DialogShell(
         title = "自定义设置",
         onDismiss = onDismiss,
         width = 740.dp,
         footer = {
-            AppButton("恢复默认设置", { draft = SettingsDraft(); proxyTestMessage = null })
+            if (!confirmReset) {
+                AppButton("恢复默认设置", { confirmReset = true })
+            } else {
+                Text("确认恢复默认？", fontSize = 12.sp, color = Seal)
+                Spacer(Modifier.width(4.dp))
+                AppButton("取消", { confirmReset = false })
+                AppButton("确认恢复", {
+                    draft = SettingsDraft()
+                    confirmReset = false
+                }, style = AppButtonStyle.Danger)
+            }
             Spacer(Modifier.weight(1f))
             AppButton(
                 "确定",
                 {
-                    PagesPdfSettings.commit(draft)
+                    val previous = PagesPdfSettings.current
+                    val sanitized = draft.copy(
+                        scrollLines = scrollLinesValue.toString(),
+                        backgroundColor = normalizeBackgroundSetting(draft.backgroundColor),
+                        compatibleThirdParty = true,
+                    )
+                    PagesPdfSettings.commit(sanitized)
+                    if (sanitized.defaultPdfReader && !previous.defaultPdfReader) {
+                        requestSetDefaultPdfReader()
+                    }
                     onDismiss()
                 },
                 style = AppButtonStyle.Primary,
@@ -3658,6 +3681,14 @@ private fun SettingsDialog(onDismiss: () -> Unit) {
                                 Modifier.width(156.dp),
                             ) { draft = draft.copy(zoomRatio = it) }
                         }
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            "默认缩放比例与页面排列在重新打开或新建文档后生效；背景色、滚动速度和页面间隙会立即生效。",
+                            fontSize = 10.5.sp,
+                            lineHeight = 15.sp,
+                            color = InkSoft,
+                            modifier = Modifier.padding(start = 94.dp),
+                        )
                         Spacer(Modifier.height(10.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("页面排列：", fontSize = 12.5.sp, color = Ink, modifier = Modifier.width(94.dp))
@@ -3696,9 +3727,20 @@ private fun SettingsDialog(onDismiss: () -> Unit) {
                                 },
                                 modifier = Modifier.width(58.dp),
                                 enabled = draft.scrollLinesMode,
+                                error = if (draft.scrollLines.isNotEmpty() &&
+                                    (draft.scrollLines.toIntOrNull() ?: 0) !in 1..60
+                                ) "1–60" else null,
                             )
                             Spacer(Modifier.width(7.dp))
-                            Text("行（可设置 1-60 行，最大滚动距离为一屏）", fontSize = 11.5.sp, color = InkSoft)
+                            Text(
+                                if (draft.scrollLines.isNotEmpty() && draft.scrollLines.toIntOrNull() !in 1..60) {
+                                    "请输入 1-60 行，确定时会自动修正"
+                                } else {
+                                    "行（可设置 1-60 行，最大滚动距离为一屏）"
+                                },
+                                fontSize = 11.5.sp,
+                                color = if (draft.scrollLines.isNotEmpty() && draft.scrollLines.toIntOrNull() !in 1..60) Seal else InkSoft,
+                            )
                         }
                         SettingsRadio("一次滚动一屏", !draft.scrollLinesMode) {
                             draft = draft.copy(scrollLinesMode = false)
@@ -3706,7 +3748,7 @@ private fun SettingsDialog(onDismiss: () -> Unit) {
                     }
                     1 -> {
                         Text("光标设置", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("默认光标类型：", fontSize = 12.5.sp, color = Ink, modifier = Modifier.width(108.dp))
                             SettingsSelect(
@@ -3719,121 +3761,59 @@ private fun SettingsDialog(onDismiss: () -> Unit) {
                         Text("偏好设置", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Ink)
                         Spacer(Modifier.height(8.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("背景色：", fontSize = 12.5.sp, color = Ink, modifier = Modifier.width(108.dp))
+                            Text("画布颜色：", fontSize = 12.5.sp, color = Ink, modifier = Modifier.width(108.dp))
                             SettingsSelect(
-                                draft.backgroundColor,
-                                listOf("默认", "护眼绿", "柔和灰", "夜间"),
+                                normalizeBackgroundSetting(draft.backgroundColor),
+                                listOf("默认", "护眼绿", "柔和灰", "深灰画布"),
                                 Modifier.width(150.dp),
                             ) { draft = draft.copy(backgroundColor = it) }
                         }
-                        Spacer(Modifier.height(12.dp))
-                        Text("关闭选项", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                        Spacer(Modifier.height(4.dp))
-                        CheckRow("记住上次阅读位置", draft.rememberPosition) { draft = draft.copy(rememberPosition = it) }
-                        CheckRow("记录文档关闭时的设置（缩放比、页面排版等）", draft.recordCloseSettings) {
-                            draft = draft.copy(recordCloseSettings = it)
-                        }
-                        SettingsDivider()
-                        Text("通用设置", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                        Spacer(Modifier.height(4.dp))
-                        CheckRow("设置为默认 PDF 阅读器", draft.defaultPdfReader) { draft = draft.copy(defaultPdfReader = it) }
                         Text(
-                            "安装程序已为 .pdf 注册默认打开方式；此处开关仅记录本机偏好。",
+                            "仅改变文档画布背景色，不改变顶部功能区和侧栏的浅色界面。",
                             fontSize = 10.5.sp,
                             lineHeight = 14.sp,
                             color = InkSoft,
-                            modifier = Modifier.padding(start = 24.dp, bottom = 2.dp),
+                            modifier = Modifier.padding(start = 108.dp, top = 2.dp),
                         )
-                        CheckRow("兼容第三方系统和软件", draft.compatibleThirdParty) {
-                            draft = draft.copy(compatibleThirdParty = it)
+                        Spacer(Modifier.height(8.dp))
+                        Text("关闭选项", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                        Spacer(Modifier.height(2.dp))
+                        CheckRow("记住上次阅读位置", draft.rememberPosition) { draft = draft.copy(rememberPosition = it) }
+                        CheckRow("关闭文档时记住缩放比和页面排版", draft.recordCloseSettings) {
+                            draft = draft.copy(recordCloseSettings = it)
                         }
+                        Text(
+                            "重新打开同一文档时恢复上次缩放与单页 / 双页排版；新建文档仍用上方默认值。",
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp,
+                            color = InkSoft,
+                            modifier = Modifier.padding(start = 24.dp, bottom = 1.dp),
+                        )
+                        SettingsDivider()
+                        Text("通用设置", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                        Spacer(Modifier.height(3.dp))
+                        CheckRow("设为默认 PDF 阅读器", draft.defaultPdfReader) { draft = draft.copy(defaultPdfReader = it) }
+                        Text(
+                            "点击确定后登记 .pdf 打开方式并打开系统默认应用设置，由你确认后生效；全程离线。",
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp,
+                            color = InkSoft,
+                            modifier = Modifier.padding(start = 24.dp, bottom = 1.dp),
+                        )
                     }
                     2 -> {
                         Text("数字签名", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Ink)
                         Spacer(Modifier.height(8.dp))
-                        CheckRow("打开文档时验证签名(V)", draft.verifySignatureOnOpen) {
+                        CheckRow("打开文档时验证签名", draft.verifySignatureOnOpen) {
                             draft = draft.copy(verifySignatureOnOpen = it)
                         }
                         Spacer(Modifier.height(14.dp))
                         Text("验证所有签名时是否询问：", fontSize = 12.5.sp, color = Ink)
                         Spacer(Modifier.height(4.dp))
-                        SettingsRadio("总是询问(A)", draft.askWhenVerifyAll) { draft = draft.copy(askWhenVerifyAll = true) }
-                        SettingsRadio("不询问(N)", !draft.askWhenVerifyAll) { draft = draft.copy(askWhenVerifyAll = false) }
+                        SettingsRadio("总是询问", draft.askWhenVerifyAll) { draft = draft.copy(askWhenVerifyAll = true) }
+                        SettingsRadio("不询问", !draft.askWhenVerifyAll) { draft = draft.copy(askWhenVerifyAll = false) }
                         Spacer(Modifier.height(18.dp))
                         InfoCard("签名验证使用内置证书链与本地信任锚，不会上传文档或联网查询证书状态。")
-                    }
-                    3 -> {
-                        val proxyEnabled = draft.proxyType != "不使用代理"
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("类型：", fontSize = 12.5.sp, color = Ink, modifier = Modifier.width(72.dp))
-                            SettingsSelect(
-                                draft.proxyType,
-                                listOf("不使用代理", "HTTP 代理", "SOCKS5 代理"),
-                                Modifier.width(174.dp),
-                            ) {
-                                draft = draft.copy(proxyType = it)
-                                proxyTestMessage = null
-                            }
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            Column(Modifier.width(248.dp)) {
-                                Text("地址：", fontSize = 11.5.sp, color = InkSoft, modifier = Modifier.padding(bottom = 4.dp))
-                                FormField(
-                                    label = "",
-                                    value = draft.proxyHost,
-                                    onValueChange = { draft = draft.copy(proxyHost = it) },
-                                    placeholder = "例如 127.0.0.1",
-                                    enabled = proxyEnabled,
-                                )
-                            }
-                            Column(Modifier.width(120.dp)) {
-                                Text("端口：", fontSize = 11.5.sp, color = InkSoft, modifier = Modifier.padding(bottom = 4.dp))
-                                FormField(
-                                    label = "",
-                                    value = draft.proxyPort,
-                                    onValueChange = { input -> draft = draft.copy(proxyPort = input.filter { it.isDigit() }.take(5)) },
-                                    placeholder = "8080",
-                                    enabled = proxyEnabled,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            Column(Modifier.width(248.dp)) {
-                                Text("用户名：", fontSize = 11.5.sp, color = InkSoft, modifier = Modifier.padding(bottom = 4.dp))
-                                FormField(
-                                    label = "",
-                                    value = draft.proxyUser,
-                                    onValueChange = { draft = draft.copy(proxyUser = it) },
-                                    enabled = proxyEnabled,
-                                )
-                            }
-                            Column(Modifier.width(120.dp)) {
-                                Text("密码：", fontSize = 11.5.sp, color = InkSoft, modifier = Modifier.padding(bottom = 4.dp))
-                                FormField(
-                                    label = "",
-                                    value = draft.proxyPassword,
-                                    onValueChange = { draft = draft.copy(proxyPassword = it) },
-                                    password = proxyEnabled,
-                                    enabled = proxyEnabled,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            AppButton(
-                                "测试",
-                                {
-                                    proxyTestMessage = "PagesPDF 完全离线，不发起网络请求；代理设置仅保存在本机。"
-                                },
-                                enabled = proxyEnabled,
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text(proxyTestMessage.orEmpty(), fontSize = 11.5.sp, color = InkSoft)
-                        }
-                        Spacer(Modifier.height(18.dp))
-                        InfoCard("PagesPDF 为离线应用：代理设置仅保存偏好，不会发起任何网络连接。")
                     }
                 }
             }
@@ -4858,6 +4838,13 @@ private fun AboutDialog(onDismiss: () -> Unit) {
     val version = remember { runCatching { NativeBridge.version() }.getOrNull() }
     val openUrl = rememberExternalOpener()
     val clipboard = LocalClipboardManager.current
+    var emailCopied by remember { mutableStateOf(false) }
+    LaunchedEffect(emailCopied) {
+        if (emailCopied) {
+            delay(1600)
+            emailCopied = false
+        }
+    }
     DialogShell(
         title = "关于 PagesPDF",
         onDismiss = onDismiss,
@@ -4919,9 +4906,10 @@ private fun AboutDialog(onDismiss: () -> Unit) {
                 )
                 Spacer(Modifier.width(8.dp))
                 AppButton(
-                    "复制邮箱",
+                    if (emailCopied) "已复制" else "复制邮箱",
                     onClick = {
                         clipboard.setText(AnnotatedString(CONTACT_EMAIL))
+                        emailCopied = true
                     },
                     height = 24.dp,
                 )

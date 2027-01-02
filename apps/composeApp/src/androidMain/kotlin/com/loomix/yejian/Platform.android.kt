@@ -229,6 +229,15 @@ actual fun savePreference(key: String, value: String) {
     preferenceFallback[key] = value
 }
 
+actual fun removePreference(key: String) {
+    preferenceFallback.remove(key)
+}
+
+actual fun isExistingFile(path: String): Boolean =
+    path.isNotBlank() && runCatching { java.io.File(path).isFile }.getOrDefault(false)
+
+actual fun requestSetDefaultPdfReader() = Unit
+
 actual fun writeBytesToDirectory(directory: String, fileName: String, bytes: ByteArray): String {
     val dir = java.io.File(directory)
     if (!dir.exists() && !dir.mkdirs()) error("无法创建输出目录：$directory")
